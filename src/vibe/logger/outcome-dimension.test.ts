@@ -1,0 +1,152 @@
+import { describe, expect, it } from "bun:test";
+
+import {
+  isClientOperationalOutcome,
+  OperationalOutcome,
+} from "./operational-outcomes";
+import {
+  busyDimension,
+  type DimensionedOutcomeKey,
+  dimensionedOutcomeKey,
+  outcomeDimensionForSample,
+  parseDimensionedOutcome,
+  refusedDimension,
+  searchSourceDimension,
+} from "./outcome-dimension";
+import { PAGE_BUSY_REASONS } from "./page-busy";
+
+const PROMPTED = OperationalOutcome.STALE_TAB_UPDATE_PROMPTED;
+
+describe("outcome dimension", () => {
+  it("writes busy reasons from the enum, deduplicated, in enum order", () => {
+    expect(busyDimension([])).toBe("busy: none");
+    expect(busyDimension(["recording", "request", "recording"])).toBe(
+      "busy: request+recording",
+    );
+    expect(busyDimension(["typed-secret", "ai-stream"])).toBe(
+      "busy: ai-stream",
+    );
+  });
+
+  it("builds keys only for the stale-tab outcomes", () => {
+    expect(dimensionedOutcomeKey(PROMPTED, "busy: media-playing")).toBe(
+      `${PROMPTED} [busy: media-playing]`,
+    );
+    expect(
+      dimensionedOutcomeKey(OperationalOutcome.STALE_TAB_RELOADED, "busy: none"),
+    ).toBe(`${OperationalOutcome.STALE_TAB_RELOADED} [busy: none]`);
+    expect(
+      dimensionedOutcomeKey(OperationalOutcome.DOM_ADJUSTED, "busy: none"),
+    ).toBeNull();
+  });
+
+  it("names a refused caller by client family and reason only", () => {
+    const outcome = OperationalOutcome.FOREIGN_DOCUMENT_SCRIPT_REJECTED;
+    const dimension = refusedDimension({
+      userAgentFamily: "chrome-mobile",
+      userId: null,
+      reportedPageBuildId: null,
+      requestContext: {
+        origin: "opaque",
+        referer: null,
+        fetchSite: "cross-site",
+        fetchMode: "cors",
+      },
+    });
+    expect(dimensionedOutcomeKey(outcome, dimension)).toBe(
+      `${outcome} [refused: chrome-mobile, foreign-document]`,
+    );
+    for (const wrong of ["refused: someone, http-tool", "refused: chrome", "busy: none"]) {
+      expect(dimensionedOutcomeKey(outcome, wrong)).toBeNull();
+    }
+  });
+
+  it("rejects anything that is not exactly an enum combination", () => {
+    for (const dimension of [
+      "busy: media-playing+ai-stream",
+      "busy: request+request",
+      "busy: typed-secret",
+      "busy: ",
+      "busy: none+request",
+      "user: someone",
+    ]) {
+      expect(dimensionedOutcomeKey(PROMPTED, dimension)).toBeNull();
+    }
+  });
+
+  it("counts telemetry separately from endpoint calls after a page loses its cookies", () => {
+    const outcome = OperationalOutcome.API_SESSION_COOKIES_CLEARED;
+    const outcomeDimension = "refused: chrome-mobile, own-page";
+    for (const [method, telemetryEndpoint, purpose] of [
+      ["POST", "analytics/web-vitals", "telemetry"],
+      ["GET", null, "endpoint-read"],
+      ["HEAD", null, "endpoint-read"],
+      ["POST", null, "endpoint-write"],
+    ] as const) {
+      const dimension = outcomeDimensionForSample(outcome, {
+        outcomeDimension,
+        method,
+        telemetryEndpoint,
+      });
+      expect(dimensionedOutcomeKey(outcome, dimension ?? "")).toBe(
+        `${outcome} [${outcomeDimension}, ${purpose}]`,
+      );
+    }
+    expect(dimensionedOutcomeKey(outcome, outcomeDimension)).toBe(
+      `${outcome} [${outcomeDimension}]`,
+    );
+    expect(
+      dimensionedOutcomeKey(outcome, `${outcomeDimension}, /private`),
+    ).toBeNull();
+    expect(
+      dimensionedOutcomeKey(
+        OperationalOutcome.CREDENTIALLESS_SCRIPT_READ,
+        `${outcomeDimension}, telemetry`,
+      ),
+    ).toBeNull();
+  });
+
+  it("keeps the key space bounded at 16 per outcome", () => {
+    const keys = new Set<string>();
+    for (let mask = 0; mask < 1 << PAGE_BUSY_REASONS.length; mask++) {
+      const reasons = PAGE_BUSY_REASONS.filter((_, i) => mask & (1 << i));
+      const key = dimensionedOutcomeKey(PROMPTED, busyDimension(reasons));
+      expect(key).not.toBeNull();
+      keys.add(key ?? "");
+    }
+    expect(keys.size).toBe(16);
+  });
+
+  it("counts a search source by result and takes no other name", () => {
+    const asked = OperationalOutcome.SEARCH_SOURCE_ASKED;
+    expect(
+      dimensionedOutcomeKey(asked, searchSourceDimension("mojeek", "left-behind")),
+    ).toBe(`${asked} [source: mojeek, left-behind]`);
+    expect(
+      dimensionedOutcomeKey(asked, searchSourceDimension("my query", "delivered")),
+    ).toBeNull();
+  });
+
+  it("accepts on the server only the keys the client builds", () => {
+    const key: DimensionedOutcomeKey = `${PROMPTED} [busy: request+ai-stream]`;
+    expect(parseDimensionedOutcome(key, isClientOperationalOutcome)).toBe(key);
+    expect(
+      parseDimensionedOutcome(
+        `${PROMPTED} [busy: ai-stream+request]`,
+        isClientOperationalOutcome,
+      ),
+    ).toBeNull();
+    expect(
+      parseDimensionedOutcome(
+        `${OperationalOutcome.DOM_ADJUSTED} [busy: none]`,
+        isClientOperationalOutcome,
+      ),
+    ).toBeNull();
+    expect(
+      parseDimensionedOutcome("Made up [busy: none]", isClientOperationalOutcome),
+    ).toBeNull();
+    expect(
+      parseDimensionedOutcome(PROMPTED, isClientOperationalOutcome),
+    ).toBeNull();
+  });
+});

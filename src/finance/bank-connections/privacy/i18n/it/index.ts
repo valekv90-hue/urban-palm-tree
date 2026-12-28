@@ -1,0 +1,105 @@
+import type { translations as enTranslations } from "../en";
+
+export const translations: typeof enTranslations = {
+  decisionHelp:
+    "Indica direttamente sul movimento bancario se è aziendale o privato.",
+  openInbox: "Distingui i movimenti aziendali da quelli privati",
+  title: "Riservatezza bancaria",
+  description:
+    "Controlla i movimenti dei conti misti prima di inviarli alla contabilità.",
+  connection: "Connessione bancaria",
+  empty: "Non ci sono movimenti da controllare per questa connessione.",
+  selectConnection:
+    "Scegli una connessione bancaria per vedere le impostazioni.",
+  policy: "Impostazioni di riservatezza",
+  policyDescription: "Decidi quali movimenti possono entrare in contabilità.",
+  mode: "Modalità",
+  retention: "Conservazione in giorni",
+  rules: "Regole",
+  rulesUsed: "{{count}} regole su {{max}} in uso",
+  rulesSearch: "Cerca regole",
+  rulesPrevious: "Indietro",
+  rulesNext: "Avanti",
+  rulesPage: "Pagina {{page}} di {{pages}}",
+  suggestions: "Fornitori suggeriti",
+  inbox: "Movimenti da controllare",
+  decision: "Decisione sul movimento",
+  decisionDescription:
+    "Importa il movimento aziendale oppure cancella i dettagli di quello privato.",
+  operation: "Azione sulla regola",
+  ruleField: "Campo da confrontare",
+  ruleMatch: "Tipo di corrispondenza",
+  literal: "Testo da confrontare",
+  outcome: "Esito",
+  ruleSupplier: "Fornitore per i totali (facoltativo)",
+  chooseSupplier: "Scegli fornitore",
+  clearSupplier: "Rimuovi fornitore",
+  identity: "Identificativo del movimento",
+  always: "Applica sempre questa decisione a questa controparte precisa",
+  apply: "Applica",
+  saved: "Salvato",
+  ruleSaved: "Regola salvata",
+  ruleFailed: "Decisione salvata. Non è stato possibile salvare la regola.",
+  addSuggestion: "Aggiungi come regola aziendale",
+  editPolicy: "Modifica le impostazioni",
+  editRule: "Aggiungi o modifica una regola",
+  approving: "Importazione aziendale in attesa",
+  privateAction: "Privato",
+  businessAction: "Aziendale",
+  expires: "Scade il {{date}}",
+  businessExplanation:
+    "In modalità aziendale i nuovi movimenti senza regola entrano in contabilità.",
+  privateExplanation:
+    "In modalità conto privato non viene mantenuto alcun saldo bancario aziendale: i movimenti aziendali approvati sono registrati come apporti o prelievi del titolare.",
+  modes: {
+    mixed: "Conto misto",
+    business: "Conto esclusivamente aziendale",
+    private: "Conto privato (apporti/prelievi)",
+  },
+  outcomes: {
+    business: "Aziendale",
+    private: "Privato",
+  },
+  ruleFields: {
+    counterparty: "Controparte",
+    iban: "IBAN",
+    description: "Descrizione",
+  },
+  matches: {
+    equals: "Esatta",
+    contains: "Contiene",
+    startsWith: "Inizia con",
+  },
+  operations: {
+    policy: "Modifica le impostazioni",
+    set: "Aggiungi o sostituisci la regola",
+    remove: "Rimuovi la regola",
+  },
+  errors: {
+    rulesFull:
+      "Questo collegamento ha già {{max}} regole. Elimini quelle che non servono più, poi aggiunga la nuova.",
+    forbidden: "Questa connessione bancaria non ti appartiene.",
+    invalid: "Controlla i campi e riprova.",
+    conflict: "Il movimento è cambiato o la prova è scaduta.",
+    unavailable: "Operazione di riservatezza non completata.",
+    import: "Impossibile importare il movimento approvato.",
+  },
+  firstSetupHint:
+    "Il filtro privacy è attivo. I movimenti conformi alle regole aziendali arrivano nel libro mastro. Quelli sconosciuti attendono 30 giorni nella casella da verificare, quelli privati vengono cancellati.",
+  ruleLiteral: "Riconosci da",
+  ruleLiteralHint:
+    "Lo accorci alla parte che compare sempre, per esempio UAI in un pagamento con carta.",
+  autoMatched: "Abbinato a una fattura",
+  progress: "{{done}} di {{total}} smistati",
+  sentToBooks: "{{name}} va in contabilità",
+  keptPrivate: "{{name}} resta privato, dettagli cancellati",
+  matchedBill: "abbinato a una fattura",
+  inboxDone: "Niente da verificare",
+  inboxDoneHint:
+    "I nuovi movimenti sconosciuti arrivano qui dopo ogni import e restano 30 giorni.",
+  unnamed: "Movimento bancario",
+  remember: "Ricorda per la prossima volta",
+  supplierSuggested: "Proposto in base al testo della banca.",
+  laterAction: "Più tardi",
+  upNext: "Prossimi ({{count}})",
+};

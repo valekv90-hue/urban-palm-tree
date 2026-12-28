@@ -1,0 +1,19 @@
+import "server-only";
+
+import { Methods } from "next-vibe/core/definition/enums";
+/**
+ * Leads List API Route Handler
+ * Handles GET requests for listing leads with filtering and pagination
+ */
+import { endpointsHandler } from "next-vibe/core/route/multi";
+
+import endpoints from "./definition";
+import { LeadsListRepository } from "./repository";
+
+export const { GET, tools } = endpointsHandler({
+  endpoint: endpoints,
+  [Methods.GET]: {
+    handler: ({ data, t, logger, locale }) =>
+      LeadsListRepository.listLeads(data, t, logger, locale),
+  },
+});

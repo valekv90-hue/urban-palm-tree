@@ -1,0 +1,132 @@
+import { Link as TanstackLink } from "@tanstack/react-router";
+import type { JSX, ReactNode } from "react";
+
+import { crawlLinkRel } from "../../crawl-link-rel";
+
+export interface LinkProps {
+  children?: ReactNode;
+  href: string;
+  target?: "_blank" | "_self" | "_parent" | "_top";
+  rel?: string;
+  onClick?: () => void;
+  onNavigate?: () => void;
+  className?: string;
+  download?: string | boolean;
+  title?: string;
+  exactActiveMatch?: boolean;
+  prefetch?: boolean;
+}
+
+/**
+ * TanStack Start implementation of Link - uses @tanstack/react-router Link.
+ */
+export function Link({
+  className,
+  children,
+  href,
+  target,
+  rel,
+  onClick,
+  onNavigate,
+  title,
+  exactActiveMatch,
+}: LinkProps): JSX.Element {
+  // In-page anchors stay `href="#id"` like next/link renders them. The router
+  // would resolve "#id" against the route path ("/page/#id"): a different URL
+  // that navigates instead of scrolling to the section.
+  if (href.startsWith("#") || onNavigate) {
+    return (
+      <a
+        href={href}
+        className={className}
+        target={target}
+        rel={rel}
+        onClick={(event) => {
+          onClick?.();
+          if (
+            onNavigate &&
+            !event.defaultPrevented &&
+            event.button === 0 &&
+            !event.altKey &&
+            !event.ctrlKey &&
+            !event.metaKey &&
+            !event.shiftKey &&
+            (!target || target === "_self")
+          ) {
+            event.preventDefault();
+            onNavigate();
+          }
+        }}
+        title={title}
+      >
+        {children}
+      </a>
+    );
+  }
+  return (
+    <TanstackLink
+      to={href}
+      className={className}
+      target={target}
+      rel={crawlLinkRel(href, rel)}
+      {...(onClick ? { onClick } : {})}
+      title={title}
+      activeOptions={
+        exactActiveMatch === undefined ? undefined : { exact: exactActiveMatch }
+      }
+    >
+      {children}
+    </TanstackLink>
+  );
+}
+
+Link.displayName = "Link";
+
+export interface ExternalLinkProps {
+  children?: ReactNode;
+  href: string;
+  ariaLabel?: string;
+  dataAttributes?: Record<`data-${string}`, string>;
+  target?: "_blank" | "_self" | "_parent" | "_top";
+  rel?: string;
+  onClick?: () => void;
+  className?: string;
+  download?: string | boolean;
+  title?: string;
+}
+
+/**
+ * ExternalLink for TanStack - uses plain <a> for external URLs
+ */
+export function ExternalLink({
+  ariaLabel,
+  dataAttributes,
+  className,
+  children,
+  href,
+  target,
+  rel,
+  onClick,
+  download,
+  title,
+}: ExternalLinkProps): JSX.Element {
+  return (
+    <a
+      {...dataAttributes}
+      aria-label={ariaLabel}
+      className={className}
+      href={href}
+      target={target}
+      rel={rel}
+      {...(onClick ? { onClick } : {})}
+      download={download}
+      title={title}
+    >
+      {children}
+    </a>
+  );
+}
+
+ExternalLink.displayName = "ExternalLink";
+
+export default Link;

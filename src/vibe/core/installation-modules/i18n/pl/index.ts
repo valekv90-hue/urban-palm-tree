@@ -1,0 +1,89 @@
+import type { translations as enTranslations } from "../en";
+
+export const translations: typeof enTranslations = {
+  title: "Moduły",
+  change: "Zmień moduł",
+  description: "Wybierz moduły dostępne w tej instalacji.",
+  loading: "Wczytywanie modułów…",
+  enabled: "Wł.",
+  disabled: "Wył.",
+  locked: "W tej instalacji są dostępne wszystkie moduły.",
+  requiredBy: "Korzysta: {{names}}",
+  requires: "Wymaga: {{names}}",
+  background:
+    "Wyłączenie modułów nie przerywa płatności, automatycznego księgowania ani niezbędnych zadań.",
+  changeOn: "Włączenie uruchomi też moduły {{names}}.",
+  changeOff: "Wyłączenie zatrzyma też moduły {{names}}.",
+  apply: "Zastosuj zmianę",
+  cancel: "Anuluj",
+  reviewFirst: "Sprawdź, których modułów dotyczy zmiana, i potwierdź ją.",
+  changed: "Ustawienia modułów się zmieniły. Sprawdź je i spróbuj ponownie.",
+  unavailable: "Ustawienia modułów są niedostępne.",
+  denied:
+    "Moduł {{module}} jest wyłączony. Administrator może go włączyć w sekcji Ustawienia > Moduły.",
+  preview: "Sprawdź zmianę",
+  modules: {
+    invoicing: {
+      name: "Klienci i faktury",
+      description:
+        "Fakturowanie cykliczne i przypomnienia o płatnościach działają dalej.",
+    },
+    purchasing: {
+      name: "Zakupy i wydatki",
+      description: "Rejestruj zakupy, faktury od dostawców i wydatki.",
+    },
+    accounting: {
+      name: "Księgowość i podatki",
+      description: "Prowadź księgi i przygotowuj deklaracje podatkowe.",
+    },
+    bank: {
+      name: "Bank",
+      description: "Importuj i uzgadniaj transakcje bankowe.",
+    },
+    stock: {
+      name: "Magazyn i produkty",
+      description: "Zarządzaj produktami i stanami magazynowymi.",
+    },
+    pointOfSale: {
+      name: "Punkt sprzedaży",
+      description: "Przyjmuj płatności i rejestruj sprzedaż przy kasie.",
+    },
+    projects: {
+      name: "Projekty",
+      description: "Planuj projekty i rejestruj czas pracy.",
+    },
+    people: {
+      name: "Pracownicy",
+      description: "Zarządzaj kadrami, urlopami i grafikami.",
+    },
+    assets: {
+      name: "Majątek",
+      description: "Prowadź ewidencję majątku i amortyzacji.",
+    },
+    sales: {
+      name: "Sprzedaż i umowy",
+      description: "Śledź szanse sprzedaży i umowy.",
+    },
+    marketing: {
+      name: "Newsletter i potencjalni klienci",
+      description:
+        "Wysyłaj newslettery i kontaktuj się z potencjalnymi klientami.",
+    },
+    support: {
+      name: "Wsparcie i poczta",
+      description: "Obsługuj zgłoszenia i wspólne skrzynki.",
+    },
+    documents: {
+      name: "Dokumenty",
+      description: "Przechowuj i wyszukuj dokumenty firmowe.",
+    },
+    ai: {
+      name: "Czat AI",
+      description: "Rozmawiaj z AI i twórz multimedia.",
+    },
+    reports: {
+      name: "Raporty",
+      description: "Sprawdzaj budżety i wyniki firmy.",
+    },
+  },
+};

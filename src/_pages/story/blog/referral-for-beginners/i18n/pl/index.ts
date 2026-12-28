@@ -1,0 +1,95 @@
+import type { translations as enTranslations } from "../en";
+
+export const translations: typeof enTranslations = {
+  meta: {
+    title: "Dwa sposoby na zarabianie. Nie musisz wybierać jednego.",
+    description:
+      "Program polecający {{appName}} w prostych słowach. Udostępnij link, zarabiaj {{directPct}}. Zbuduj skill i zarabiaj {{skillBonusPct}} pasywnie, nawet gdy inni go udostępniają.",
+    category: "Program polecający",
+    imageAlt: "Osoba udostępniająca link i pasywnie zarabiająca pieniądze",
+    keywords:
+      "program polecający, marketing afiliacyjny dla początkujących, pasywny dochód AI, dochód ze skilla",
+  },
+  hero: {
+    backToBlog: "Wróć do bloga",
+    category: "Dla początkujących",
+    readTime: "5 min czytania",
+    title: "Dwa sposoby na zarabianie. Nie musisz wybierać jednego.",
+    subtitle:
+      "Udostępnij link. Albo zbuduj skill. Albo oba. Oto jak to dokładnie działa.",
+    quote:
+      '"Też nie wiedziałem/am, czym jest program polecający. Oto jak wytłumaczyłbym/łabym to mojej mamie."',
+  },
+  intro: {
+    title: "Zacznijmy od zera",
+    p1: "Na {{appName}} są dwa sposoby zarabiania. Możesz używać jednego lub obu. Żaden nie wymaga doświadczenia.",
+    p2: "Pierwszy sposób: udostępnij link. Gdy ktoś się przez niego zarejestruje, zarabiasz {{directPct}} każdej płatności, jaką kiedykolwiek wykona: nie tylko w pierwszym miesiącu, ale co miesiąc, tak długo jak pozostaje subskrybentem. Drugi sposób: zbuduj skill. Skill to indywidualne ustawienie AI, które konfigurujesz i publikujesz. Gdy ktoś zarejestruje się przez link do Twojego skilla, zarabiasz trwale dodatkowe {{skillBonusPct}} jego płatności. Co ważne: te {{skillBonusPct}} należą do Ciebie jako autora skilla, nawet gdy ktoś inny go udostępnia. Budujesz raz. Zarabiasz na stałe.",
+  },
+  different: {
+    title: "Jednorazowe vs. cykliczne: dlaczego to ma znaczenie",
+    p1: "Większość programów polecających płaci raz. {{appName}} płaci wiecznie. Tak wygląda to w praktyce:",
+    tableHeaderType: "Typ",
+    tableHeaderYouEarn: "Zarabiasz",
+    tableHeaderWhen: "Kiedy",
+    row1Type: "Jednorazowy bonus (np. kupon restauracyjny)",
+    row1Earn: "Stała nagroda",
+    row1When: "Raz",
+    row2Type: "Affiliate od sprzedaży (np. Amazon)",
+    row2Earn: "~3–10% sprzedaży",
+    row2When: "Raz na zakup",
+    row3Type: "Polecenie {{appName}}",
+    row3Earn: "{{directPct}} subskrypcji",
+    row3When: "Co miesiąc, wiecznie",
+    p2: "Poleć kogoś w styczniu. Jeśli nadal jest subskrybentem w grudniu, zarobiłeś/aś od niego 12 razy. Pracę wykonałeś/aś raz.",
+  },
+  skillAngle: {
+    title: "Ścieżka skilla: pasywny dochód budowany raz",
+    p1: "Skill to indywidualna persona AI: nazwa, osobowość, system prompt. Publikujesz. Gotowe. Każdy może go znaleźć i używać: a gdy ktoś zarejestruje się przez link innego członka do Twojego skilla, zarabiasz {{skillBonusPct}} jego płatności na zawsze. Twój własny link do skilla daje pełne {{directPct}} bezpośrednio.",
+    p2: "Te {{skillBonusPct}} przypada twórcy skilla. Jeśli ktoś znajdzie Twój skill w katalogu, wyśle link znajomemu, a znajomy się zarejestruje, nadal dostaniesz prowizję. Skill zarabia również wtedy, gdy go nie promujesz.",
+    p3: "Skille są darmowe do stworzenia. Nie potrzeba płatnego planu. Zacznij od czegoś prostego: skill dla swojego hobby, pracy, języka ojczystego. Opublikuj, udostępnij link: gotowe. Każda rejestracja przez Twój własny link daje Ci {{directPct}} na zawsze. Każda rejestracja, którą inni przyprowadzą do Twojego skilla, daje Ci {{skillBonusPct}}.",
+  },
+  multilevel: {
+    title: "Jest też łańcuch: oto jak działa",
+    p1: "Ta część brzmi skomplikowanie, ale nie jest. Gdy osoby, które poleciłeś/aś, idą i polecają innych, Ty też zarabiasz mały procent od tych płatności:",
+    explanation:
+      "Polecasz Alicję. Alicja subskrybuje. Zarabiasz {{directPct}} jej płatności wiecznie. Alicja poleca Boba. Bob subskrybuje. Zarabiasz ~{{skillBonusPct}} płatności Boba (połowa z {{directPct}}, bo jest o poziom głębiej). Bob poleca Carol. Zarabiasz ~{{level3Pct}} płatności Carol. I tak dalej, do 5 poziomów głębokości. Każdy poziom zarabia połowę poziomu powyżej.",
+    p2: "W praktyce: bezpośrednie {{directPct}} od osób, które polecasz osobiście, to niemal cały Twój dochód. Bonusy łańcucha są realne, ale małe. Nie licz na nie: traktuj je jako bonus.",
+    p3: "Nie musisz w ogóle rozumieć łańcucha, żeby zacząć. Utwórz link, udostępnij go, zarabiaj {{directPct}} od każdego, kto się zarejestruje.",
+  },
+  expectations: {
+    title: "Realistyczne oczekiwania: bez hype'u",
+    p1: "Oto uczciwa matematyka:",
+    scenario1Label: "Subskrybent Startera",
+    scenario1Spend: "Plan za {{planPrice}}/mies.",
+    scenario1Earn: "= {{planEarn}}/mies. za polecenie",
+    scenario2Label: "Power user (agenci, API, obrazy i wideo)",
+    scenario2Spend:
+      "Plan {{planPrice}} + {{powerPacks}} pakietów kredytów po {{packPrice}} = {{powerSpend}}/mies.",
+    scenario2Earn: "= {{powerEarn}}/mies. za polecenie",
+    note: "Jeden power user daje Ci tyle, co {{powerVsPlan}} subskrybentów planu. Deweloperzy z agentami i API szybko zużywają kredyty i rzadko rezygnują. To najcenniejsza grupa.",
+    example:
+      "Poleć 10 subskrybentów Startera: {{tenPlanEarn}}/mies. dla Ciebie. Fortuny na tym nie zbijesz. Ale to pieniądze za coś, co i tak byś powiedział(a).",
+  },
+  firststeps: {
+    title: "Pierwsze kroki (5 minut)",
+    step1Title: "Utwórz bezpłatne konto",
+    step1Body:
+      "Nie potrzeba płatnego planu. Program jest otwarty dla wszystkich.",
+    step2Title: "Przejdź do panelu poleceń",
+    step2Link: "Otwórz stronę poleceń.",
+    step2Suffix: " Utwórz kod: może być cokolwiek, co łatwo zapamiętasz.",
+    step3Title: "Udostępnij link: lub opublikuj skill",
+    step3Body:
+      "Link polecający: opublikuj tam, gdzie naturalnie mówisz o narzędziach AI. Link do skilla: najpierw zbuduj prosty skill, potem udostępnij jego link. Oba działają. Oba zarabiają.",
+    step4Title: "Sprawdź swój panel",
+    step4Body:
+      "Odwiedzający, rejestracje i zarobki aktualizują się w czasie rzeczywistym. Brak minimalnego wydatku, żeby zacząć śledzić.",
+  },
+  close: {
+    title: "To naprawdę wszystko",
+    p1: "Nie potrzebujesz bloga. Nie potrzebujesz obserwujących. Nie musisz rozumieć struktury wielopoziomowej. Wystarczy mówić ludziom o czymś, czego naprawdę używasz i opcjonalnie zbudować prosty skill, który zarabia sam z siebie.",
+    p2: "Jeśli chcesz zgłębić temat (zrozumieć strukturę prowizji, znaleźć najlepsze sposoby promocji lub zapytać innych, jak to robią) dołącz do naszego Discorda.",
+    createCode: "Uzyskaj kod polecający",
+    joinDiscord: "Dołącz do Discorda",
+  },
+};

@@ -1,0 +1,109 @@
+/* eslint-disable i18next/no-literal-string */
+import {
+  IMAGE_EDIT_MODEL_CHOICE_GUIDANCE,
+  IMAGE_GEN_ALIAS,
+} from "../../../image-generation/constants";
+import type { ImageGenModelOption } from "../../../image-generation/models";
+import { getImagePromptLimit } from "../../../image-generation/prompt-limits";
+import { MUSIC_GEN_ALIAS } from "../../../music-generation/constants";
+import {
+  type MusicGenModelOption,
+  musicModelTakesReference,
+} from "../../../music-generation/models";
+import { getMusicPromptLimit } from "../../../music-generation/prompt-limits";
+import { VIDEO_GEN_ALIAS } from "../../../video-generation/constants";
+import {
+  type VideoGenModelOption,
+  videoGenModelRequiresImage,
+} from "../../../video-generation/models";
+import { getVideoPromptLimit } from "../../../video-generation/prompt-limits";
+
+/**
+ * What to do when the set model cannot do it. A model the person picked is
+ * only left with their OK: the call waits on the approval card, which shows
+ * the model and its price (picked-media-model.ts). So the AI does not ask in
+ * words too. Where nobody can answer, that call is refused.
+ */
+function otherModelRule(
+  picked: string | undefined,
+  someoneToAsk: boolean,
+): string {
+  return !picked
+    ? "ask the user whether another model may do it and send its id as model once they agree"
+    : someoneToAsk
+      ? "say in one sentence what this model cannot do, then call with the id of a model that can: the user picked this one, so the call waits until they approve the other model and its price"
+      : "use no other model: the user picked this one and nobody can approve a change here. Stop, and say in your answer what it cannot do and which model could, with its price";
+}
+
+function imageLine(
+  model: ImageGenModelOption,
+  someoneToAsk: boolean,
+): string {
+  const created = getImagePromptLimit(model.id, false);
+  if (!model.inputs.includes("image")) {
+    const edit = someoneToAsk
+      ? IMAGE_EDIT_MODEL_CHOICE_GUIDANCE
+      : "If asked for an edit, explain that this model cannot use an existing picture.";
+    return `- ${IMAGE_GEN_ALIAS}: ${model.name} (${model.id}) makes new pictures from text and cannot use an existing one. Do not send inputMediaUrl with it. ${edit} A new picture from words alone needs no question. Prompt of at most ${String(created)} characters.`;
+  }
+  const edited = getImagePromptLimit(model.id, true);
+  return `- ${IMAGE_GEN_ALIAS}: ${model.name} (${model.id}) makes new pictures from text and changes one existing picture sent as inputMediaUrl. Prompt of at most ${String(created)} characters${edited === created ? "" : `, ${String(edited)} with a picture`}.`;
+}
+
+function videoLine(model: VideoGenModelOption, otherModel: string): string {
+  const frames = model.supportedFrameImages ?? [];
+  const roles = [
+    frames.includes("first_frame") && '"first"',
+    frames.includes("last_frame") && '"last"',
+  ].filter(Boolean);
+  const input = videoGenModelRequiresImage(model.id)
+    ? `animates a picture and cannot start from text alone. Send the picture in frameReferences with role "first". Without one, ask for a picture. For a video from text alone, ${otherModel}`
+    : model.inputs.includes("image")
+      ? `works from text alone and also takes pictures in frameReferences${roles.length > 0 ? ` (role ${roles.join(" or ")})` : ""}`
+      : `works from text alone and cannot use a picture. Do not send frameReferences with it. To animate a picture, ${otherModel}`;
+  return `- ${VIDEO_GEN_ALIAS}: ${model.name} (${model.id}) ${input}. Prompt of at most ${String(getVideoPromptLimit(model.id))} characters.`;
+}
+
+function musicLine(model: MusicGenModelOption, otherModel: string): string {
+  return `- ${MUSIC_GEN_ALIAS}: ${model.name} (${model.id}) ${
+    musicModelTakesReference(model)
+      ? "works from text and can take one recording in inputMediaUrl"
+      : `works from text alone and cannot use a recording. Do not send inputMediaUrl with it. To build on a recording, ${otherModel}`
+  }. Prompt of at most ${String(getMusicPromptLimit(model.id))} characters.`;
+}
+
+/**
+ * What the media models set for this turn take. The system prompt says it too,
+ * tens of thousands of characters before the call, and next to a list of files
+ * models still sent a picture to a text-only model (prod PrQTqw83, 5 calls on
+ * 2026-12-27). It stands behind the history with the files because the user can
+ * change a model in the middle of a chat: the cached prompt stays the same, and
+ * an earlier call that worked says nothing about the model set now.
+ */
+export function mediaModelsNote(params: {
+  image: ImageGenModelOption | undefined;
+  video: VideoGenModelOption | undefined;
+  music: MusicGenModelOption | undefined;
+  /** The models the person picked; a slot without one runs on a default. */
+  picked: { image?: string; video?: string; music?: string };
+  /** Whether a person can answer the approval card in this run. */
+  someoneToAsk: boolean;
+  mayCall: (toolName: string) => boolean;
+}): string {
+  const { image, video, music, picked, mayCall, someoneToAsk } = params;
+  const rule = (model: string | undefined): string =>
+    otherModelRule(model, params.someoneToAsk);
+  const lines = [
+    image &&
+      mayCall(IMAGE_GEN_ALIAS) &&
+      imageLine(image, someoneToAsk),
+    video && mayCall(VIDEO_GEN_ALIAS) && videoLine(video, rule(picked.video)),
+    music && mayCall(MUSIC_GEN_ALIAS) && musicLine(music, rule(picked.music)),
+  ].filter((line): line is string => typeof line === "string");
+  return lines.length === 0
+    ? ""
+    : [
+        "[Media models set now. A call without a model id runs on them, whatever earlier calls in this chat used.]",
+        ...lines,
+      ].join("\n");
+}

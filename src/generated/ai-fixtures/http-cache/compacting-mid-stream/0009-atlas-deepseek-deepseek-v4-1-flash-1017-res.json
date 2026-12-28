@@ -1,0 +1,32 @@
+{
+  "type": "sse",
+  "url": "https://openrouter.ai/api/v1/chat/completions",
+  "status": 200,
+  "headers": {
+    "access-control-allow-origin": "*",
+    "access-control-expose-headers": "WWW-Authenticate,PAYMENT-REQUIRED,Payment-Receipt,PAYMENT-RESPONSE,Location,X-Generation-Id,x-openrouter-error-origin,x-openrouter-error-tool,X-Provider-Name,request-id,cf-ray",
+    "alt-svc": "h3=\":443\"; ma=86400",
+    "cache-control": "no-cache",
+    "cf-ray": "a5b840c43d953e5e-FRA",
+    "connection": "keep-alive",
+    "content-type": "text/event-stream",
+    "date": "Mon, 16 Nov 2026 17:35:36 GMT",
+    "permissions-policy": "payment=(self \"https://checkout.stripe.com\" \"https://connect-js.stripe.com\" \"https://js.stripe.com\" \"https://*.js.stripe.com\" \"https://hooks.stripe.com\")",
+    "referrer-policy": "no-referrer, strict-origin-when-cross-origin",
+    "server": "cloudflare",
+    "transfer-encoding": "chunked",
+    "x-content-type-options": "nosniff",
+    "x-generation-id": "gen-1794850535-ZrIAIm582o0u2Cpfg5sh",
+    "x-openrouter-release": "api;41fcb8ca-4bfb-4423-994e-fe63454376ac",
+    "set-cookie": "__cf_bm=TlXgks.q.9f_fD00Tq_bN1ydk7_YlfKqS2YCfs_bEXQ-1794850535.0811434-1.0.1.1-m4UiBpfroQyHtDhKRNi3Ksqp7J0fhJtp24Y8gFlaEs48YnDPyICxxguO8D3brX8i61zHcJosaanaQBlAXa06QcwciAv_Mp97gb680.EFFvO2HXYXXicpOWwYMqIXTA7o; HttpOnly; SameSite=None; Partitioned; Secure; Path=/; Domain=openrouter.ai; Expires=Mon, 16 Nov 2026 18:05:36 GMT"
+  },
+  "events": [
+    "data: {\"id\":\"gen-1794850535-ZrIAIm582o0u2Cpfg5sh\",\"object\":\"chat.completion.chunk\",\"created\":1794850535,\"model\":\"deepseek/deepseek-v4.1-flash-1017\",\"provider\":\"Relace\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"FOLLOW\",\"role\":\"assistant\"},\"finish_reason\":null,\"native_finish_reason\":null}]}",
+    "data: {\"id\":\"gen-1794850535-ZrIAIm582o0u2Cpfg5sh\",\"object\":\"chat.completion.chunk\",\"created\":1794850535,\"model\":\"deepseek/deepseek-v4.1-flash-1017\",\"provider\":\"Relace\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"UP\",\"role\":\"assistant\"},\"finish_reason\":null,\"native_finish_reason\":null}]}",
+    "data: {\"id\":\"gen-1794850535-ZrIAIm582o0u2Cpfg5sh\",\"object\":\"chat.completion.chunk\",\"created\":1794850535,\"model\":\"deepseek/deepseek-v4.1-flash-1017\",\"provider\":\"Relace\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"_D\",\"role\":\"assistant\"},\"finish_reason\":null,\"native_finish_reason\":null}]}",
+    "data: {\"id\":\"gen-1794850535-ZrIAIm582o0u2Cpfg5sh\",\"object\":\"chat.completion.chunk\",\"created\":1794850535,\"model\":\"deepseek/deepseek-v4.1-flash-1017\",\"provider\":\"Relace\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"ONE\",\"role\":\"assistant\"},\"finish_reason\":null,\"native_finish_reason\":null}]}",
+    "data: {\"id\":\"gen-1794850535-ZrIAIm582o0u2Cpfg5sh\",\"object\":\"chat.completion.chunk\",\"created\":1794850535,\"model\":\"deepseek/deepseek-v4.1-flash-1017\",\"provider\":\"Relace\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"\",\"role\":\"assistant\"},\"finish_reason\":\"stop\",\"native_finish_reason\":\"stop\"}]}",
+    "data: {\"id\":\"gen-1794850535-ZrIAIm582o0u2Cpfg5sh\",\"object\":\"chat.completion.chunk\",\"created\":1794850535,\"model\":\"deepseek/deepseek-v4.1-flash-1017\",\"provider\":\"Relace\",\"service_tier\":null,\"choices\":[{\"index\":0,\"delta\":{\"content\":\"\",\"role\":\"assistant\"},\"finish_reason\":\"stop\",\"native_finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":8208,\"completion_tokens\":7,\"total_tokens\":8215,\"cost\":0.00098846,\"is_byok\":false,\"prompt_tokens_details\":{\"cached_tokens\":0,\"cache_write_tokens\":0,\"audio_tokens\":0,\"video_tokens\":0},\"cost_details\":{\"upstream_inference_cost\":0.00098846,\"upstream_inference_prompt_cost\":0.00098496,\"upstream_inference_completions_cost\":0.0000035},\"completion_tokens_details\":{\"reasoning_tokens\":0,\"image_tokens\":0,\"audio_tokens\":0}}}",
+    "data: [DONE]"
+  ]
+}

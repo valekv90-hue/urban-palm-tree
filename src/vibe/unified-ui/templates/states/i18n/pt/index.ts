@@ -1,0 +1,53 @@
+import type { translations as enTranslations } from "../en";
+
+export const translations: typeof enTranslations = {
+  loading: "Carregando",
+  firstRun: "Ainda não há registros",
+  filteredEmpty: "Nenhum registro corresponde a esses filtros",
+  failed: "Não foi possível carregar esta página",
+  retry: "Tentar de novo",
+  cached: "Mostrando os dados salvos",
+  cachedAt: "Dados salvos em {{time}}",
+  stale: "Esta fonte está atrasada",
+  partial: "Faltam dados desta fonte",
+  asOf: "Dados de {{time}}",
+  queueZero: "Você não tem pendências",
+  scope: {
+    self: "A sua conta",
+    company: "Empresa",
+    notSubmitted: "Ainda não enviado",
+    result: "Resultado da ação",
+    notLoaded: "Ainda não carregado",
+    updateUnknown: "Hora de atualização não informada",
+    openDay: "O dia de hoje ainda está em curso",
+    platform: "Toda a plataforma",
+    range: "De {{from}} a {{to}}",
+    interval: "De {{from}} a {{to}}, sem incluir o fim",
+    through: "Até {{date}}, inclusive",
+    snapshot: "Estado atual",
+    periodUnreported: "Período não informado",
+    comparison: "Comparação: {{period}}",
+    sourceAsOf: "Dados de origem em {{time}} UTC",
+    queryUpdated: "Consulta atualizada em {{time}} UTC",
+  },
+  evidence: {
+    unavailable: "Estes registos não estão disponíveis",
+    empty: "Não há linhas nesta seleção",
+    page: "Linhas {{from}} a {{to}} de {{total}}",
+    previous: "Página anterior",
+    next: "Página seguinte",
+    account: "Conta {{id}}",
+    payerCount: "Primeiros pagamentos: {{count}}",
+    signupCount: "Inscrições: {{count}}",
+    acquisitionAnswer:
+      "Primeiros pagamentos: {{payers}}. Inscrições: {{signups}}.",
+    acquisitionCompared:
+      "Primeiros pagamentos: {{payers}}, ante {{prior}}. Inscrições: {{signups}}.",
+    revenueCompared:
+      "Os recebimentos líquidos somaram {{current}}, ante {{prior}}.",
+    volumeImpact: "Efeito do volume de visitas",
+    rateImpact: "Efeito das inscrições por visita",
+    signupChange: "Variação das inscrições",
+    sourceDetails: "Detalhes das fontes",
+  },
+};

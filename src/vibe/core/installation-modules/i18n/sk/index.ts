@@ -1,0 +1,87 @@
+import type { translations as enTranslations } from "../en";
+
+export const translations: typeof enTranslations = {
+  title: "Moduly",
+  change: "Zmeniť modul",
+  description: "Vyberte moduly, ktoré budú dostupné v tejto inštalácii.",
+  loading: "Načítavajú sa moduly…",
+  enabled: "Zapnutý",
+  disabled: "Vypnutý",
+  locked: "V tejto inštalácii sú dostupné všetky moduly.",
+  requiredBy: "Používa ho {{names}}",
+  requires: "Vyžaduje {{names}}",
+  background:
+    "Platby, automatické účtovanie a nevyhnutné úlohy fungujú aj po vypnutí modulov.",
+  changeOn: "Zapnú sa aj moduly {{names}}.",
+  changeOff: "Vypnú sa aj moduly {{names}}.",
+  apply: "Použiť zmenu",
+  cancel: "Zrušiť",
+  reviewFirst: "Skontrolujte dotknuté moduly a potvrďte zmenu.",
+  changed: "Nastavenia modulov sa zmenili. Skontrolujte ich a skúste to znova.",
+  unavailable: "Nastavenia modulov nie sú dostupné.",
+  denied:
+    "Modul {{module}} je vypnutý. Správca ho môže zapnúť v časti Nastavenia > Moduly.",
+  preview: "Skontrolovať zmenu",
+  modules: {
+    invoicing: {
+      name: "Zákazníci a faktúry",
+      description: "Opakovaná fakturácia a pripomienky platieb fungujú ďalej.",
+    },
+    purchasing: {
+      name: "Nákup a výdavky",
+      description: "Evidujte nákupy, dodávateľské faktúry a výdavky.",
+    },
+    accounting: {
+      name: "Účtovníctvo a dane",
+      description: "Veďte účtovníctvo a pripravujte daňové priznania.",
+    },
+    bank: {
+      name: "Banka",
+      description: "Importujte a párujte bankové transakcie.",
+    },
+    stock: {
+      name: "Sklad a produkty",
+      description: "Spravujte produkty a sledujte stav zásob.",
+    },
+    pointOfSale: {
+      name: "Predajné miesto",
+      description: "Prijímajte platby a evidujte predaj pri pokladni.",
+    },
+    projects: {
+      name: "Projekty",
+      description: "Plánujte projekty a evidujte odpracovaný čas.",
+    },
+    people: {
+      name: "Zamestnanci",
+      description: "Spravujte zamestnancov, dovolenky a zmeny.",
+    },
+    assets: {
+      name: "Majetok",
+      description: "Evidujte majetok a odpisy.",
+    },
+    sales: {
+      name: "Predaj a zmluvy",
+      description: "Sledujte obchodné príležitosti a zmluvy.",
+    },
+    marketing: {
+      name: "Newsletter a záujemcovia",
+      description: "Posielajte newslettery a oslovujte záujemcov.",
+    },
+    support: {
+      name: "Podpora a pošta",
+      description: "Riešte žiadosti o podporu a spravujte zdieľanú poštu.",
+    },
+    documents: {
+      name: "Dokumenty",
+      description: "Ukladajte a vyhľadávajte firemné dokumenty.",
+    },
+    ai: {
+      name: "Chat s AI",
+      description: "Četujte s AI a tvorte multimédiá.",
+    },
+    reports: {
+      name: "Prehľady",
+      description: "Sledujte rozpočty a výsledky firmy.",
+    },
+  },
+};

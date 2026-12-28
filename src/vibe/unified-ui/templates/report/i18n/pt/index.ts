@@ -1,0 +1,78 @@
+import type { translations as enTranslations } from "../en";
+
+export const translations: typeof enTranslations = {
+  dates: "De {{from}} a {{through}}",
+  asOf: "Até {{day}}",
+  fiscalPeriod: "Período contábil {{period}}",
+  comparison: "Comparação com {{dates}}",
+  comparisonUnavailable: "Sem dados para comparação",
+  readAt: "Consulta em {{time}} UTC",
+  watermarkUnavailable: "Sem data de corte para lançamentos e revisão",
+  account: "Conta",
+  debitCredit: "Débito {{debit}} · Crédito {{credit}}",
+  ledgerTitle: "Lançamentos deste item",
+  accountCode: "Conta {{code}}",
+  operatingPopulation:
+    "Lançamentos contabilizados, exceto os de encerramento e seus estornos",
+  postedPopulation: "Lançamentos contabilizados, incluindo estornos",
+  originalCurrency: "Somente moeda original {{currency}}",
+  loadingEvidence: "Consultando o razão contábil…",
+  reconciled: "Os lançamentos fecham com o valor do relatório",
+  noEntries: "Nenhum lançamento neste recorte",
+  originalAmount: "Valor na moeda original: {{amount}}",
+  bookedRate: "Taxa de câmbio contabilizada {{rate}}",
+  mismatch:
+    "O total do razão difere do valor do relatório. Atualize o relatório e tente de novo.",
+  evidenceUnavailable: "Faltam lançamentos no razão para comprovar este valor.",
+  retryEvidence: "Consultar o razão de novo",
+  profitLossQuestion: "A empresa {{company}} teve lucro?",
+  balanceSheetQuestion:
+    "Quais são os bens e as obrigações da empresa {{company}}?",
+  trialBalanceQuestion: "Os débitos e créditos da empresa {{company}} fecham?",
+  profit: "As receitas superaram as despesas.",
+  loss: "As despesas superaram as receitas.",
+  breakEven: "As receitas e as despesas ficaram no mesmo valor.",
+  revenueExplanation:
+    "Vendas e outras receitas, descontados os reembolsos e estornos.",
+  expenseExplanation:
+    "Despesas contabilizadas, descontados os reembolsos e estornos.",
+  balanceMatches: "O ativo é igual à soma do passivo e do patrimônio líquido.",
+  balanceMismatch:
+    "O ativo difere da soma do passivo e do patrimônio líquido. Confira os lançamentos.",
+  trialMatches: "Os totais de débito e de crédito são iguais.",
+  trialMismatch:
+    "Os totais de débito e de crédito são diferentes. Confira os lançamentos.",
+  tabProfitLoss: "Lucros e perdas",
+  tabBalanceSheet: "Balanço patrimonial",
+  tabTrialBalance: "Balancete de verificação",
+  statementSwitcherLabel: "Demonstrativos contábeis",
+  postingSourcesTitle: "Origem dos lançamentos",
+  sourceAutoPayments: "Automáticos de pagamentos: {{count}}",
+  sourceSupplierBills: "Contas de fornecedores: {{count}}",
+  sourceManual: "Lançamentos manuais: {{count}}",
+  sourceNeedsReview: "Precisa de revisão: {{count}}",
+  sourceNonePosted: "0 lançados ainda",
+  emptyNextStepsTitle: "Nenhum lançamento registrado neste período ainda",
+  emptyNextStepsDetail:
+    "Os lançamentos aparecem aqui automaticamente a partir de pagamentos, contas de fornecedores, extratos bancários e lançamentos manuais.",
+  actionRecordBill: "Registrar conta de fornecedor",
+  actionImportBank: "Importar extrato bancário",
+  actionSwitchYtd: "Mudar para acumulado do ano",
+  noPostingsAnswer:
+    "Nenhuma receita ou despesa foi lançada para {{company}} neste período.",
+  noRevenueEntries: "Nenhum lançamento de receita neste período.",
+  noExpenseEntries: "Nenhum lançamento de despesa neste período.",
+  zeroEntriesHint: "0 lançamentos",
+  accountCountHint: {
+    one: "{{count}} conta",
+    few: "{{count}} contas",
+    many: "{{count}} contas",
+    other: "{{count}} contas",
+  },
+  openJournal: "Abrir diário",
+  reviewFlag: "Revisar",
+  priorPeriodHeader: "Anterior ({{dates}})",
+  samePeriodLastYear: "Mesmo período do ano passado: {{amount}}",
+  samePeriodLastMonth: "Mesmo período do mês passado: {{amount}}",
+  sameDateLastYear: "Mesma data do ano passado: {{amount}}",
+};

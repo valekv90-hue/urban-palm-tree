@@ -1,0 +1,314 @@
+/**
+ * SSRF guard for server-side fetches of user-supplied URLs.
+ *
+ * A URL a user (or an AI acting for one) hands us must never make the server
+ * call internal services — cloud metadata (169.254.169.254), the local DB,
+ * admin ports. Hostname patterns alone miss `evil.com → 10.0.0.1`, so in
+ * production the host is also resolved and every address checked.
+ *
+ * Dev/test/preview allow private targets: local-to-local instances and E2E
+ * runs legitimately fetch from localhost.
+ */
+
+import "server-only";
+
+import { lookup } from "node:dns/promises";
+import { isIP } from "node:net";
+
+import { combineAbortSignals } from "next-vibe/core/utils/combine-abort-signals";
+
+import { Environment } from "../../env/env-util";
+import { coreEnv } from "../env";
+
+const PRIVATE_ADDRESS_PATTERNS = [
+  /^localhost$/i,
+  /\.localhost$/i,
+  /^127\./,
+  /^0\./,
+  /^10\./,
+  /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./, // carrier-grade NAT (100.64.0.0/10)
+  /^169\.254\./, // link-local / cloud metadata
+  /^172\.(1[6-9]|2\d|3[01])\./,
+  /^192\.0\.0\./, // IETF protocol assignments (192.0.0.0/24)
+  /^192\.168\./,
+  /^198\.1[89]\./, // benchmarking (198.18.0.0/15)
+  /^(?:22[4-9]|23\d)\./, // IPv4 multicast (224.0.0.0/4)
+  /^(?:24\d|25[0-5])\./, // IPv4 reserved / broadcast (240.0.0.0/4)
+  /^::1?$/,
+  /^::\d+\.\d+\.\d+\.\d+$/, // IPv4-compatible IPv6 (dotted)
+  /^::[0-9a-f]{1,4}:[0-9a-f]{1,4}$/i, // IPv4-compatible IPv6 (WHATWG hex form)
+  /^::ffff:/i, // IPv4-mapped IPv6 — re-checked as IPv4 below
+  /^64:ff9b(?::1)?:/i, // NAT64 (64:ff9b::/96, 64:ff9b:1::/48)
+  /^fc[0-9a-f]{2}:/i, // IPv6 unique local (fc00::/7)
+  /^fd[0-9a-f]{2}:/i,
+  /^fe[89ab][0-9a-f]:/i, // IPv6 link-local (fe80::/10)
+  /^fe[cdef][0-9a-f]:/i, // IPv6 deprecated site-local (fec0::/10)
+  /^ff[0-9a-f]{2}:/i, // IPv6 multicast (ff00::/8)
+];
+
+/** True for loopback / private / link-local hosts and literal addresses. */
+export function isPrivateAddress(host: string): boolean {
+  const bare = host.replace(/^\[|\]$/g, "").replace(/\.+$/, "");
+  const mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/i.exec(bare)?.[1];
+  if (mapped) {
+    return isPrivateAddress(mapped);
+  }
+  return PRIVATE_ADDRESS_PATTERNS.some((re) => re.test(bare));
+}
+
+export function allowsPrivateTargets(): boolean {
+  return (
+    coreEnv.NODE_ENV === Environment.DEVELOPMENT ||
+    coreEnv.NODE_ENV === Environment.TEST ||
+    coreEnv.IS_PREVIEW_MODE
+  );
+}
+
+/** Refusal for a host name that does not exist in DNS (NXDOMAIN). */
+export const UNKNOWN_HOST_REFUSAL = "URL host does not exist";
+
+/** Refusal text for a host that is, or resolves to, an internal address. */
+export const PRIVATE_ADDRESS_REFUSAL =
+  "URL must not point to a private or loopback address";
+
+/**
+ * Validation result for one hop. `pinnedAddress` is the resolved public
+ * address the request must connect to, so a second DNS answer (rebinding to
+ * an internal address between check and connect) is never used.
+ */
+interface PublicTargetCheck {
+  refusal: string | null;
+  pinnedAddress: string | null;
+  dnsOutcome?: "resolved" | "not-found" | "temporary" | "no-address" | "error";
+}
+
+export type PublicUrlCheckProgress =
+  | { stage: "start"; host: string | null }
+  | {
+      stage: "complete";
+      elapsedMs: number;
+      dnsOutcome: PublicTargetCheck["dnsOutcome"];
+    };
+
+function publicUrlAbortError(): DOMException {
+  return new DOMException("Public URL fetch canceled", "AbortError");
+}
+
+function inspectPublicHttpUrlBeforeAbort(
+  url: string,
+  signal: AbortSignal,
+): Promise<PublicTargetCheck> {
+  if (signal.aborted) {
+    return Promise.reject(publicUrlAbortError());
+  }
+  // Bun can cancel a timeout when its last listener is removed. Observe a
+  // derived signal so the original deadline still applies to the HTTP body.
+  const dnsSignal = combineAbortSignals([signal]);
+  return new Promise<PublicTargetCheck>((resolve, reject) => {
+    const abort = (): void => reject(publicUrlAbortError());
+    dnsSignal.addEventListener("abort", abort, { once: true });
+    void inspectPublicHttpUrl(url)
+      .then(resolve, reject)
+      .finally(() => dnsSignal.removeEventListener("abort", abort));
+  });
+}
+
+async function inspectPublicHttpUrl(
+  rawUrl: string,
+): Promise<PublicTargetCheck> {
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    return { refusal: "Invalid URL", pinnedAddress: null };
+  }
+  if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+    return { refusal: "URL must use http or https", pinnedAddress: null };
+  }
+  if (allowsPrivateTargets()) {
+    return { refusal: null, pinnedAddress: null };
+  }
+  const host = parsed.hostname;
+  if (isPrivateAddress(host)) {
+    return {
+      refusal: PRIVATE_ADDRESS_REFUSAL,
+      pinnedAddress: null,
+    };
+  }
+  if (isIP(host.replace(/^\[|\]$/g, "")) !== 0) {
+    return { refusal: null, pinnedAddress: null };
+  }
+  let lookupErrorCode: string | undefined;
+  const addresses = await lookup(host, { all: true }).catch(
+    (error: Error & { code?: string }) => {
+      lookupErrorCode = error.code;
+      return null;
+    },
+  );
+  const first = addresses?.[0];
+  if (!addresses || !first) {
+    // ENOTFOUND is the authoritative "no such name" (NXDOMAIN): the link
+    // points nowhere (e.g. a host a model invented). Every other lookup
+    // failure (EAI_AGAIN, resolver down) may be ours and stays generic.
+    return {
+      refusal:
+        lookupErrorCode === "ENOTFOUND"
+          ? UNKNOWN_HOST_REFUSAL
+          : "URL host does not resolve",
+      pinnedAddress: null,
+      dnsOutcome:
+        lookupErrorCode === "ENOTFOUND"
+          ? "not-found"
+          : lookupErrorCode === "EAI_AGAIN"
+            ? "temporary"
+            : addresses
+              ? "no-address"
+              : "error",
+    };
+  }
+  if (addresses.some((entry) => isPrivateAddress(entry.address))) {
+    return {
+      refusal: PRIVATE_ADDRESS_REFUSAL,
+      pinnedAddress: null,
+      dnsOutcome: "resolved",
+    };
+  }
+  return {
+    refusal: null,
+    pinnedAddress: first.address,
+    dnsOutcome: "resolved",
+  };
+}
+
+/**
+ * Null when `rawUrl` is a public http(s) URL the server may fetch, else the
+ * reason it may not.
+ */
+export async function checkPublicHttpUrl(
+  rawUrl: string,
+): Promise<string | null> {
+  return (await inspectPublicHttpUrl(rawUrl)).refusal;
+}
+
+/**
+ * Plain-http hops connect to the address that was validated, with the
+ * original Host header. HTTPS keeps the hostname: certificate validation
+ * already refuses an internal endpoint a rebound name points at.
+ */
+export function pinHttpRequest(
+  rawUrl: string,
+  pinnedAddress: string | null,
+  init: RequestInit,
+): { url: string; init: RequestInit } {
+  const parsed = URL.parse(rawUrl);
+  if (!pinnedAddress || !parsed || parsed.protocol !== "http:") {
+    return { url: rawUrl, init };
+  }
+  const headers = new Headers(init.headers);
+  headers.set("host", parsed.host);
+  const pinned = new URL(parsed.href);
+  pinned.hostname =
+    isIP(pinnedAddress) === 6 ? `[${pinnedAddress}]` : pinnedAddress;
+  return { url: pinned.toString(), init: { ...init, headers } };
+}
+
+const MAX_REDIRECTS = 3;
+
+/**
+ * Fetch a user-supplied URL, re-checking every redirect hop — a public URL
+ * that 302s to http://169.254.169.254/ is the classic bypass. Null when any
+ * hop is refused.
+ */
+export async function fetchPublicUrl(
+  url: string,
+  fetchImpl: typeof globalThis.fetch,
+  init: RequestInit = {},
+  onOutcome?: (evidence: {
+    redirectHops: number;
+    refusal: string | null;
+    /** The URL that answered (after redirects); set when no hop was refused. */
+    finalUrl?: string;
+    /** Host of every redirect target, in order (hosts only, never paths). */
+    redirectHosts?: string[];
+  }) => void,
+  authorizeUrl?: (url: string) => boolean,
+  onCheckProgress?: (progress: PublicUrlCheckProgress) => void,
+): Promise<Response | null> {
+  let current = url;
+  const redirectHosts: string[] = [];
+  const hops = (): { redirectHosts?: string[] } =>
+    redirectHosts.length > 0 ? { redirectHosts: [...redirectHosts] } : {};
+  // Next.js patches globalThis.fetch with createDedupeFetch, which tees every
+  // GET/HEAD response without options.signal and holds the second branch alive
+  // in React.cache. Per the WHATWG Streams spec, cancelling one branch of a
+  // tee() never resolves until the sibling branch is also cancelled, so any
+  // subsequent response.body.cancel() deadlocks forever (prod r1204c/d/r1205l).
+  // Supplying a signal opts external SSRF-guarded fetches out of dedupeFetch.
+  const signal = init.signal ?? new AbortController().signal;
+  for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
+    if (authorizeUrl && !authorizeUrl(current)) {
+      onOutcome?.({
+        redirectHops: hop,
+        refusal: "Target refused by fetch policy",
+        ...hops(),
+      });
+      return null;
+    }
+    const checkStartedAt = onCheckProgress && performance.now();
+    onCheckProgress?.({
+      stage: "start",
+      host: URL.parse(current)?.hostname || null,
+    });
+    const { refusal, pinnedAddress, dnsOutcome } = init.signal
+      ? await inspectPublicHttpUrlBeforeAbort(current, init.signal)
+      : await inspectPublicHttpUrl(current);
+    if (checkStartedAt !== undefined) {
+      onCheckProgress?.({
+        stage: "complete",
+        elapsedMs: Math.round(performance.now() - checkStartedAt),
+        dnsOutcome,
+      });
+    }
+    if (refusal !== null) {
+      onOutcome?.({ redirectHops: hop, refusal, ...hops() });
+      return null;
+    }
+    if (signal.aborted) {
+      return Promise.reject(publicUrlAbortError());
+    }
+    const request = pinHttpRequest(current, pinnedAddress, {
+      ...init,
+      redirect: "manual",
+      signal,
+    });
+    const response = await fetchImpl(request.url, request.init);
+    const location = response.headers.get("location");
+    if (response.status < 300 || response.status >= 400 || !location) {
+      onOutcome?.({
+        redirectHops: hop,
+        refusal: null,
+        finalUrl: current,
+        ...hops(),
+      });
+      return response;
+    }
+    void response.body?.cancel().catch(() => undefined);
+    const nextUrl = URL.parse(location, current);
+    if (!nextUrl) {
+      onOutcome?.({
+        redirectHops: hop + 1,
+        refusal: "Invalid redirect URL",
+        ...hops(),
+      });
+      return null;
+    }
+    redirectHosts.push(nextUrl.hostname || nextUrl.protocol);
+    current = nextUrl.toString();
+  }
+  onOutcome?.({
+    redirectHops: MAX_REDIRECTS + 1,
+    refusal: "Redirect limit exceeded",
+    ...hops(),
+  });
+  return null;
+}

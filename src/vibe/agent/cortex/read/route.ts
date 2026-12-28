@@ -1,0 +1,36 @@
+import { Methods } from "next-vibe/core/definition/enums";
+import { endpointsHandler } from "next-vibe/core/route/multi";
+
+import definitions from "./definition";
+import { CortexReadRepository } from "./repository";
+
+export const { GET, tools } = endpointsHandler({
+  endpoint: definitions,
+  [Methods.GET]: {
+    email: undefined,
+    handler: async ({
+      data,
+      user,
+      locale,
+      logger,
+      t,
+      request,
+      toolExecutionContext,
+    }) =>
+      CortexReadRepository.readOrDownload({
+        userId: user.id,
+        user,
+        locale,
+        path: data.path,
+        startLine: data.startLine,
+        startByte: data.startByte,
+        maxLines: data.maxLines,
+        endLine: data.endLine,
+        download: data.download,
+        request,
+        toolExecutionContext,
+        logger,
+        t,
+      }),
+  },
+});

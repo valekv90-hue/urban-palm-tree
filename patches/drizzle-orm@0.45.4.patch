@@ -1,0 +1,70 @@
+diff --git a/pg-core/dialect.cjs b/pg-core/dialect.cjs
+index b2c2a77086503f751985bc6928d398c62cf79762..752012975cfc423626672da0d0946b2284a8f581 100644
+--- a/pg-core/dialect.cjs
++++ b/pg-core/dialect.cjs
+@@ -266,7 +266,10 @@ class PgDialect {
+         );
+       }
+     }
+-    const isSingleTable = !joins || joins.length === 0;
++    // next-vibe patch: always qualify select-list columns. Unqualified, a
++    // correlated subquery in the select list bound an outer column to a
++    // same-named column of the subquery's table (leads.id -> lead_lead_links.id).
++    const isSingleTable = false;
+     const withSql = this.buildWithCTE(withList);
+     let distinctSql;
+     if (distinct) {
+diff --git a/pg-core/dialect.js b/pg-core/dialect.js
+index 31a019cc0a6bc67303a745fdf9ad613e8fbdcb5f..e773300ab603075bcc952cab771bad4afa70794c 100644
+--- a/pg-core/dialect.js
++++ b/pg-core/dialect.js
+@@ -264,7 +264,10 @@ class PgDialect {
+         );
+       }
+     }
+-    const isSingleTable = !joins || joins.length === 0;
++    // next-vibe patch: always qualify select-list columns. Unqualified, a
++    // correlated subquery in the select list bound an outer column to a
++    // same-named column of the subquery's table (leads.id -> lead_lead_links.id).
++    const isSingleTable = false;
+     const withSql = this.buildWithCTE(withList);
+     let distinctSql;
+     if (distinct) {
+diff --git a/node-postgres/session.cjs b/node-postgres/session.cjs
+--- a/node-postgres/session.cjs
++++ b/node-postgres/session.cjs
+@@ -216,7 +216,14 @@
+     const isPool = this.client instanceof Pool || Object.getPrototypeOf(this.client).constructor.name.includes("Pool");
+     const session = isPool ? new NodePgSession(await this.client.connect(), this.dialect, this.schema, this.options) : this;
+     const tx = new NodePgTransaction(this.dialect, session, this.schema);
+-    await tx.execute(import_sql.sql`begin${config ? import_sql.sql` ${tx.getTransactionConfigSQL(config)}` : void 0}`);
++    try {
++      await tx.execute(import_sql.sql`begin${config ? import_sql.sql` ${tx.getTransactionConfigSQL(config)}` : void 0}`);
++    } catch (error) {
++      // A failed BEGIN may leave a transaction open on the server.
++      // The callback cleanup has not started yet, so discard this lease.
++      if (isPool) session.client.release(true);
++      throw error;
++    }
+     try {
+       const result = await transaction(tx);
+       await tx.execute(import_sql.sql`commit`);
+diff --git a/node-postgres/session.js b/node-postgres/session.js
+--- a/node-postgres/session.js
++++ b/node-postgres/session.js
+@@ -181,7 +181,14 @@
+     const isPool = this.client instanceof Pool || Object.getPrototypeOf(this.client).constructor.name.includes("Pool");
+     const session = isPool ? new NodePgSession(await this.client.connect(), this.dialect, this.schema, this.options) : this;
+     const tx = new NodePgTransaction(this.dialect, session, this.schema);
+-    await tx.execute(sql`begin${config ? sql` ${tx.getTransactionConfigSQL(config)}` : void 0}`);
++    try {
++      await tx.execute(sql`begin${config ? sql` ${tx.getTransactionConfigSQL(config)}` : void 0}`);
++    } catch (error) {
++      // A failed BEGIN may leave a transaction open on the server.
++      // The callback cleanup has not started yet, so discard this lease.
++      if (isPool) session.client.release(true);
++      throw error;
++    }
+     try {
+       const result = await transaction(tx);
+       await tx.execute(sql`commit`);

@@ -1,0 +1,85 @@
+import type { translations as enTranslations } from "../en";
+
+export const translations: typeof enTranslations = {
+  title: "Betriebsübersicht",
+  description:
+    "Offene Projektaufgaben, Coding-Agenten, Kontingente und ungelöste Protokolleinträge für die Betriebsrunde abrufen.",
+  read: "Übersicht abrufen",
+  instance: "Produktivinstanz",
+  instanceDescription:
+    "Ohne Eingabe wird die konfigurierte Produktivinstanz verwendet.",
+  refresh: "Kontingente aktualisieren",
+  refreshDescription:
+    "Neue Messwerte abrufen, wenn die gespeicherten Werte veraltet sind.",
+  snapshot: "Übersicht",
+  tasks: "Offene Projektaufgaben",
+  agents: "Coding-Agenten und aktuelle Ergebnisse",
+  quota: "Abo-Kontingente",
+  errors: "Offene Protokolleinträge",
+  errorDescription:
+    "Offene Fehler- und Warnungsgruppen zählen, ohne ihre Inhalte zu laden.",
+  open: "Offene Gruppen",
+  recent: "In der letzten Stunde erfasst",
+  unavailable: "Nicht verfügbar",
+  local: "Lokal",
+  shown: "{{shown}} von {{total}} angezeigt",
+  recommendation: "Empfohlene Quelle",
+  error: "Die Betriebsdaten konnten nicht abgerufen werden.",
+  deploy: "Live-Revision",
+  head: "Lokaler HEAD",
+  deployed: "Laufende Revision",
+  commitsAhead: "Commits seit dem Deployment",
+  stale: "Veralteter Messwert",
+  started: "Gestartet",
+  readOnlyQuery: "Schreibgeschützte Abfrage",
+  quotaAge: "Vor {{hours}} Std. erfasst",
+  release: {
+    title: "Produktionsrelease",
+    description:
+      "Prüfe einen Commit, aktualisiere beide Produktivknoten und verifiziere das Release über beide Edges.",
+    commit: "Commit",
+    mode: "Aktion",
+    modeDescription:
+      "Live-Release verifizieren, Commit prüfen oder ausrollen, unterbrochenes Rollout oder Rollback fortsetzen oder auf das gespeicherte vorherige Image zurückgehen. Das Rollback leert und erneuert einen Knoten nach dem anderen und prüft dann beide.",
+    commitDescription:
+      "Commit zum Prüfen, Ausrollen oder Verifizieren. Beim Rollback steht HEAD für das gespeicherte Image. Alternativ das gewünschte Release angeben.",
+    checked: "Commit hat die Freigabeprüfung bestanden",
+    verified: "Beide Knoten und Edges verifiziert",
+    complete: "Release abgeschlossen",
+    blocked: "Release benötigt Aufmerksamkeit",
+    nodeMismatch: "Die laufenden Knoten entsprechen nicht dem Ziel-Commit.",
+    browserFailed:
+      "Die Browserprüfung ist an mindestens einer Edge fehlgeschlagen.",
+    edgeReportFailed:
+      "Der Bericht zu Edge-Fehlern konnte nicht gelesen werden.",
+    rollFailed:
+      "Das Rollout ist fehlgeschlagen. Prüfe das image-push-Protokoll.",
+    interruptedRoll:
+      "Das Rollout wurde begonnen. Prüfe beide Knoten vor einem neuen Versuch.",
+    browser: "Browserprüfungen bestanden · S1 {{s1}} · S2 {{s2}}",
+    edge: "Antworten an Nutzer · 502 {{user502}} · 503 {{user503}} · 504 {{user504}}",
+    configMissing: "Konfiguriere beide HA-Knoten sowie die Prüfkommandos.",
+    locked: "Ein Release-Vorgang läuft bereits.",
+    noCheckpoint:
+      "Für diesen Commit ist weder ein Release noch ein Rollback gespeichert.",
+    takeover: "Totes Rollout übernehmen",
+    takeoverDescription:
+      "Übernimmt die Knotensperre eines Rollouts, das ohne Freigabe abgebrochen ist. Geht nur, wenn sein Lebenszeichen seit 2 Minuten fehlt und keiner seiner Schritte mehr auf dem Knoten läuft.",
+    rollbackNodes: "Vom Rollback betroffen: {{nodes}}",
+    migrationsSince:
+      "Die Datenbank enthält Migrationen, die dieses Release nicht kennt: {{migrations}}. Der ältere Code läuft mit dem neueren Schema.",
+    migrationsUnknown:
+      "Unklar, ob seit diesem Release Migrationen liefen. Prüfe das Schema, bevor du dich auf den älteren Code verlässt.",
+    nodeUnavailable:
+      "Die App-Container beider Knoten waren nicht lesbar. Dieser Schritt hat nichts verändert.",
+    noRollbackImage:
+      "Einem Knoten fehlt das gespeicherte Rollback-Image. Rolle stattdessen einen korrigierten Commit aus.",
+    rollbackIsRunning: "Das gespeicherte Rollback-Image läuft bereits.",
+    rollbackAmbiguous:
+      "Die Knoten haben kein gemeinsames Release für das Rollback. Gib es mit --commit an.",
+    rollbackChanged:
+      "Auf einem Knoten läuft inzwischen ein anderes Image. Starte ein neues Rollback oder rolle einen Commit aus.",
+    rollbackFailed:
+      "Das Rollback wurde angehalten. Prüfe das Drain-Protokoll und setze es mit --mode=resume fort.",
+  },
+};

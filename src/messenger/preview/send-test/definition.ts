@@ -1,0 +1,204 @@
+/**
+ * Email Preview Send Test Endpoint Definition
+ * Send test emails with custom template data
+ */
+
+import { translatedValueSchema } from "next-vibe/core/definition/common.schema";
+import { createEndpoint } from "next-vibe/core/definition/create-i18n";
+import {
+  EndpointErrorTypes,
+  FieldDataType,
+  Methods,
+  WidgetType,
+} from "next-vibe/core/definition/enums";
+import {
+  CountriesArr,
+  CountriesOptions,
+  LanguagesArr,
+  LanguagesOptions,
+} from "next-vibe/core/i18n/core/config";
+import { UserRole } from "next-vibe/identity/roles/enum";
+import { lazyWidget } from "next-vibe/unified-ui/_shared/lazy-widget";
+import { customWidgetObject } from "next-vibe/unified-ui/_shared/utils";
+import {
+  backButton,
+  requestField,
+  responseField,
+} from "next-vibe/unified-ui/_shared/utils-i18n";
+import { z } from "zod";
+
+import { scopedTranslation } from "../../i18n";
+
+const EmailPreviewSendTestContainer = lazyWidget(() =>
+  import("./widget").then((m) => ({
+    default: m.EmailPreviewSendTestContainer,
+  })),
+);
+
+const { POST } = createEndpoint({
+  scopedTranslation,
+  method: Methods.POST,
+  path: ["messenger", "preview", "send-test"],
+  title: "preview.sendTest.post.title" as const,
+  titleShort: "preview.sendTest.post.titleShort" as const,
+  description: "preview.sendTest.post.description" as const,
+  category: "messenger",
+  subCategory: "Messages",
+  tags: ["preview.sendTest.post.title" as const],
+  icon: "send",
+  allowedRoles: [UserRole.ADMIN] as const,
+
+  fields: customWidgetObject({
+    render: EmailPreviewSendTestContainer,
+    usage: { request: "data", response: true } as const,
+    children: {
+      backButton: backButton(scopedTranslation, {
+        usage: { request: "data", response: true },
+      }),
+
+      // === REQUEST FIELDS ===
+      templateId: requestField(scopedTranslation, {
+        type: WidgetType.FORM_FIELD,
+        fieldType: FieldDataType.TEXT,
+        label: "preview.sendTest.post.fields.templateId.label" as const,
+        description:
+          "preview.sendTest.post.fields.templateId.description" as const,
+        columns: 12,
+        schema: z.string(),
+      }),
+
+      recipientEmail: requestField(scopedTranslation, {
+        type: WidgetType.FORM_FIELD,
+        fieldType: FieldDataType.EMAIL,
+        label: "preview.sendTest.post.fields.recipientEmail.label" as const,
+        description:
+          "preview.sendTest.post.fields.recipientEmail.description" as const,
+        columns: 12,
+        schema: z.email(),
+      }),
+
+      language: requestField(scopedTranslation, {
+        type: WidgetType.FORM_FIELD,
+        fieldType: FieldDataType.SELECT,
+        label: "preview.sendTest.post.fields.language.label" as const,
+        description:
+          "preview.sendTest.post.fields.language.description" as const,
+        columns: 6,
+        options: LanguagesOptions,
+        schema: z.enum(LanguagesArr),
+      }),
+
+      country: requestField(scopedTranslation, {
+        type: WidgetType.FORM_FIELD,
+        fieldType: FieldDataType.SELECT,
+        label: "preview.sendTest.post.fields.country.label" as const,
+        description:
+          "preview.sendTest.post.fields.country.description" as const,
+        columns: 6,
+        options: CountriesOptions,
+        schema: z.enum(CountriesArr),
+      }),
+
+      props: requestField(scopedTranslation, {
+        type: WidgetType.FORM_FIELD,
+        fieldType: FieldDataType.JSON,
+        label: "preview.sendTest.post.fields.props.label" as const,
+        description: "preview.sendTest.post.fields.props.description" as const,
+        columns: 12,
+        schema: z.record(
+          z.string(),
+          z.union([z.string(), z.number(), z.boolean()]),
+        ),
+      }),
+
+      // === RESPONSE FIELDS ===
+      success: responseField(scopedTranslation, {
+        type: WidgetType.TEXT,
+        label: "preview.sendTest.post.fields.success.title" as const,
+        schema: z.boolean(),
+      }),
+
+      message: responseField(scopedTranslation, {
+        type: WidgetType.TEXT,
+        label: "preview.sendTest.post.fields.message.title" as const,
+        schema: translatedValueSchema,
+      }),
+    },
+  }),
+
+  examples: {
+    requests: {
+      default: {
+        templateId: "leads-welcome",
+        recipientEmail: "test@example.com",
+        language: "en",
+        country: "US",
+        props: {
+          businessName: "Acme Digital Solutions",
+          email: "test@example.com",
+          phone: "+1 555-0123",
+          website: "https://acme-digital.com",
+          source: "website",
+          status: "new",
+          notes: "Interested in premium services",
+        },
+      },
+    },
+    responses: {
+      default: {
+        success: true,
+        message: "Test email sent successfully to test@example.com",
+      },
+    },
+  },
+
+  successTypes: {
+    title: "preview.sendTest.post.success.title" as const,
+    description: "preview.sendTest.post.success.description" as const,
+  },
+
+  errorTypes: {
+    [EndpointErrorTypes.VALIDATION_FAILED]: {
+      title: "preview.sendTest.post.errors.validation.title" as const,
+      description:
+        "preview.sendTest.post.errors.validation.description" as const,
+    },
+    [EndpointErrorTypes.NETWORK_ERROR]: {
+      title: "preview.sendTest.post.errors.network.title" as const,
+      description: "preview.sendTest.post.errors.network.description" as const,
+    },
+    [EndpointErrorTypes.UNAUTHORIZED]: {
+      title: "preview.sendTest.post.errors.unauthorized.title" as const,
+      description:
+        "preview.sendTest.post.errors.unauthorized.description" as const,
+    },
+    [EndpointErrorTypes.FORBIDDEN]: {
+      title: "preview.sendTest.post.errors.forbidden.title" as const,
+      description:
+        "preview.sendTest.post.errors.forbidden.description" as const,
+    },
+    [EndpointErrorTypes.NOT_FOUND]: {
+      title: "preview.sendTest.post.errors.notFound.title" as const,
+      description: "preview.sendTest.post.errors.notFound.description" as const,
+    },
+    [EndpointErrorTypes.SERVER_ERROR]: {
+      title: "preview.sendTest.post.errors.server.title" as const,
+      description: "preview.sendTest.post.errors.server.description" as const,
+    },
+    [EndpointErrorTypes.UNKNOWN_ERROR]: {
+      title: "preview.sendTest.post.errors.unknown.title" as const,
+      description: "preview.sendTest.post.errors.unknown.description" as const,
+    },
+    [EndpointErrorTypes.UNSAVED_CHANGES]: {
+      title: "preview.sendTest.post.errors.unsavedChanges.title" as const,
+      description:
+        "preview.sendTest.post.errors.unsavedChanges.description" as const,
+    },
+    [EndpointErrorTypes.CONFLICT]: {
+      title: "preview.sendTest.post.errors.conflict.title" as const,
+      description: "preview.sendTest.post.errors.conflict.description" as const,
+    },
+  },
+});
+
+export default { POST };

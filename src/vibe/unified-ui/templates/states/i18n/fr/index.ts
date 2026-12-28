@@ -1,0 +1,53 @@
+import type { translations as enTranslations } from "../en";
+
+export const translations: typeof enTranslations = {
+  loading: "Chargement",
+  firstRun: "Aucune donnée pour le moment",
+  filteredEmpty: "Aucun résultat avec ces filtres",
+  failed: "Impossible de charger cette page",
+  retry: "Réessayer",
+  cached: "Affichage des données enregistrées",
+  cachedAt: "Enregistrées le {{time}}",
+  stale: "Cette source a du retard",
+  partial: "Les données de cette source sont incomplètes",
+  asOf: "Données au {{time}}",
+  queueZero: "Rien à traiter",
+  scope: {
+    self: "Votre compte",
+    company: "Entreprise",
+    notSubmitted: "Pas encore envoyé",
+    result: "Résultat de l’action",
+    notLoaded: "Pas encore chargé",
+    updateUnknown: "Heure d’actualisation non renseignée",
+    openDay: "La journée est en cours",
+    platform: "Toute la plateforme",
+    range: "Du {{from}} au {{to}}",
+    interval: "Du {{from}} au {{to}} (fin exclue)",
+    through: "Jusqu’au {{date}} inclus",
+    snapshot: "État actuel",
+    periodUnreported: "Période non renseignée",
+    comparison: "Comparaison : {{period}}",
+    sourceAsOf: "Données à la source au {{time}} UTC",
+    queryUpdated: "Requête actualisée le {{time}} UTC",
+  },
+  evidence: {
+    unavailable: "Ces données sont indisponibles",
+    empty: "Aucune ligne dans cette sélection",
+    page: "Lignes {{from}} à {{to}} sur {{total}}",
+    previous: "Page précédente",
+    next: "Page suivante",
+    account: "Compte {{id}}",
+    payerCount: "Premiers paiements : {{count}}",
+    signupCount: "Inscriptions : {{count}}",
+    acquisitionAnswer:
+      "{{payers}} premiers paiements et {{signups}} inscriptions.",
+    acquisitionCompared:
+      "{{payers}} premiers paiements contre {{prior}} auparavant, et {{signups}} inscriptions.",
+    revenueCompared:
+      "Les encaissements nets atteignent {{current}}, contre {{prior}}.",
+    volumeImpact: "Effet du nombre de visites",
+    rateImpact: "Effet des inscriptions par visite",
+    signupChange: "Variation des inscriptions",
+    sourceDetails: "Détail des sources",
+  },
+};

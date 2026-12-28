@@ -1,0 +1,273 @@
+import { z } from "zod";
+
+import type { EndpointLogger } from "../../../logger/types";
+
+type CodeCopySource = "CodeBlock" | "CodeSnippet";
+
+interface ClipboardCopyContext {
+  component?: string;
+  operation?: string;
+}
+
+/**
+ * Synchronous fallback via a temporary textarea + `document.execCommand("copy")`.
+ * Used only when the async Clipboard API fails (e.g. `NotAllowedError` after
+ * Radix menu focus handoff or strict clipboard-write permission policies).
+ */
+function fallbackExecCommandCopy(text: string): boolean {
+  const doc = globalThis.document;
+  if (
+    !doc ||
+    typeof doc.createElement !== "function" ||
+    typeof doc.execCommand !== "function" ||
+    !doc.body
+  ) {
+    return false;
+  }
+  const textarea = doc.createElement("textarea");
+  textarea.value = text;
+  textarea.setAttribute("readonly", "");
+  textarea.style.position = "fixed";
+  textarea.style.top = "0";
+  textarea.style.left = "0";
+  textarea.style.width = "1px";
+  textarea.style.height = "1px";
+  textarea.style.opacity = "0";
+  textarea.style.pointerEvents = "none";
+  doc.body.appendChild(textarea);
+  const previousActive =
+    typeof HTMLElement !== "undefined" &&
+    doc.activeElement instanceof HTMLElement
+      ? doc.activeElement
+      : null;
+  try {
+    textarea.focus({ preventScroll: true });
+    textarea.select();
+    textarea.setSelectionRange(0, text.length);
+    return doc.execCommand("copy");
+  } catch {
+    return false;
+  } finally {
+    textarea.remove();
+    previousActive?.focus();
+  }
+}
+
+/**
+ * What the browser says about clipboard writes. "denied" names a site setting
+ * or policy as the cause of a refusal on a focused page after a real click.
+ */
+async function clipboardWritePermission(): Promise<string> {
+  try {
+    const status = await navigator.permissions.query({
+      // @ts-expect-error Chromium accepts this name; the DOM types omit it.
+      name: "clipboard-write",
+    });
+    return status.state;
+  } catch {
+    // Firefox and Safari do not know the name.
+    return "unsupported";
+  }
+}
+
+function clipboardWriteAllowedByPolicy(): boolean | null {
+  const doc = globalThis.document;
+  if (!doc) {
+    return null;
+  }
+  try {
+    const policy =
+      "permissionsPolicy" in doc
+        ? doc.permissionsPolicy
+        : "featurePolicy" in doc
+          ? doc.featurePolicy
+          : null;
+    if (
+      policy &&
+      typeof policy === "object" &&
+      "features" in policy &&
+      typeof policy.features === "function" &&
+      "allowsFeature" in policy &&
+      typeof policy.allowsFeature === "function"
+    ) {
+      const features = z.array(z.string()).safeParse(policy.features());
+      if (features.success && features.data.includes("clipboard-write")) {
+        return policy.allowsFeature("clipboard-write") === true;
+      }
+    }
+  } catch {
+    // Permission status remains useful when the document policy is unavailable.
+  }
+  return null;
+}
+
+/**
+ * Copy text to the clipboard. Resolves false when the browser denies access
+ * (insecure context, permission denied, document not focused). Pass a logger
+ * so the denial reaches the error log instead of vanishing.
+ */
+export async function copyToClipboard(
+  text: string,
+  logger: EndpointLogger,
+  source?: CodeCopySource | ClipboardCopyContext,
+): Promise<boolean> {
+  // Focus and transient activation can change while the write is pending.
+  const browserContext = {
+    isSecureContext: globalThis.isSecureContext,
+    documentFocused: globalThis.document?.hasFocus() ?? null,
+    documentVisible: globalThis.document
+      ? document.visibilityState === "visible"
+      : null,
+    isEmbeddedDocument: globalThis.window ? window.top !== window : null,
+    userActivationActive:
+      globalThis.navigator?.userActivation?.isActive ?? null,
+  };
+  let clipboardWriteTextAvailable: boolean | null = null;
+  let errorName: string | undefined;
+  let focusRetry: "not-needed" | "failed" = "not-needed";
+  // When the document starts unfocused on mobile Chrome (e.g. browser UI or
+  // virtual keyboard holds focus while the tap still carries user activation,
+  // prod cDPS9eI3R32Ld-6s), try synchronous execCommand copy before awaiting
+  // navigator.clipboard.writeText so the raw click gesture is not lost across
+  // two async rejections.
+  if (
+    !browserContext.documentFocused &&
+    browserContext.documentVisible === true &&
+    fallbackExecCommandCopy(text)
+  ) {
+    return true;
+  }
+  try {
+    const clipboard = globalThis.navigator?.clipboard;
+    if (typeof clipboard?.writeText === "function") {
+      clipboardWriteTextAvailable = true;
+      try {
+        await clipboard.writeText(text);
+        return true;
+      } catch (error) {
+        // "Document is not focused": focus sat in browser UI (a save-password
+        // or autofill prompt after a form submit, the keyboard) while the
+        // tap still carries activation (prod LYXA7wOHtGmAiLFL, Android
+        // Chrome on /user/api-keys). Take focus back and write once more.
+        if (
+          !(error instanceof Error && error.name === "NotAllowedError") ||
+          globalThis.document?.hasFocus() ||
+          !globalThis.window
+        ) {
+          throw error;
+        }
+        window.focus();
+        try {
+          await clipboard.writeText(text);
+          return true;
+        } catch {
+          focusRetry = "failed";
+          throw error;
+        }
+      }
+    }
+    clipboardWriteTextAvailable = false;
+    errorName = "NotSupportedError";
+  } catch (error) {
+    errorName = error instanceof Error ? error.name : undefined;
+    if (fallbackExecCommandCopy(text)) {
+      return true;
+    }
+  }
+  const permission = await clipboardWritePermission();
+  const isCodeSource = typeof source === "string";
+  const component = isCodeSource ? source : source?.component;
+  const operation = isCodeSource
+    ? "copyCode"
+    : (source?.operation ?? "copyToClipboard");
+  logger.warn(
+    isCodeSource ? "Code block copy failed" : "Clipboard write failed",
+    {
+      operation,
+      component,
+      ...browserContext,
+      clipboardWriteTextAvailable,
+      errorName,
+      refusalDetail: {
+        focusedAtFailure: globalThis.document?.hasFocus() ?? null,
+        visibilityAtFailure: globalThis.document?.visibilityState ?? null,
+        userActivationAtFailure:
+          globalThis.navigator?.userActivation?.isActive ?? null,
+        legacyCopyAvailable:
+          typeof globalThis.document?.execCommand === "function",
+        focusRetry,
+        permission,
+        clipboardWriteAllowedByPolicy: clipboardWriteAllowedByPolicy(),
+      },
+    },
+  );
+  return false;
+}
+
+/**
+ * The async Clipboard API accepts only PNG images (Chrome, Edge, Safari,
+ * Firefox). Generated images are WebP or JPEG, so writing the fetched blob
+ * as-is always failed with "Type image/webp not supported on write" and the
+ * user got the URL instead (prod XVbXmDFexyeaSnlo 12-19, Edge on Windows).
+ * Re-encode anything else to PNG through a canvas.
+ */
+async function toPngBlob(blob: Blob): Promise<Blob> {
+  if (blob.type === "image/png") {
+    return blob;
+  }
+  const bitmap = await createImageBitmap(blob);
+  try {
+    const canvas = document.createElement("canvas");
+    canvas.width = bitmap.width;
+    canvas.height = bitmap.height;
+    const context = canvas.getContext("2d");
+    if (!context) {
+      return Promise.reject(new Error("Canvas 2D context unavailable"));
+    }
+    context.drawImage(bitmap, 0, 0);
+    return await new Promise<Blob>((resolve, reject) => {
+      canvas.toBlob((png) => {
+        if (png) {
+          resolve(png);
+        } else {
+          reject(new Error("PNG encoding returned no data"));
+        }
+      }, "image/png");
+    });
+  } finally {
+    bitmap.close();
+  }
+}
+
+export async function copyImageToClipboard(
+  url: string,
+  logger: EndpointLogger,
+): Promise<boolean> {
+  let sourceType: string | null = null;
+  try {
+    // The item gets the PNG as a promise so Safari keeps the click's user
+    // activation while the image is fetched and re-encoded.
+    const png = (async (): Promise<Blob> => {
+      // oxlint-disable-next-line restricted/no-raw-fetch -- image bytes from our storage URL
+      const res = await fetch(url);
+      const blob = await res.blob();
+      sourceType = blob.type || null;
+      return toPngBlob(blob);
+    })();
+    await navigator.clipboard.write([new ClipboardItem({ "image/png": png })]);
+    return true;
+  } catch (error) {
+    // Recovered: falls back to copying the URL as text
+    logger.warn("Clipboard image write failed, falling back to URL text", {
+      operation: "copyImageToClipboard",
+      error: error instanceof Error ? error.message : String(error),
+      errorName: error instanceof Error ? error.name : undefined,
+      sourceType,
+    });
+    return copyToClipboard(url, logger);
+  }
+}
+
+export function hasClipboardAccess(): boolean {
+  return "clipboard" in navigator;
+}

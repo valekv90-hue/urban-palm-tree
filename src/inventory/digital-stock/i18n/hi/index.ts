@@ -1,0 +1,121 @@
+import type { translations as enTranslations } from "../en";
+
+export const translations: typeof enTranslations = {
+  category: "इन्वेंटरी",
+  tags: {
+    inventory: "इन्वेंटरी",
+    digital: "डिजिटल स्टॉक",
+  },
+  get: {
+    title: "डिजिटल स्टॉक",
+    titleShort: "डिजिटल स्टॉक",
+    description: "इस कंपनी के प्रीपेड प्रोवाइडर बैलेंस और डिजिटल उत्पादों की बिक्री देखें।",
+    empty: "न प्रोवाइडर बैलेंस है, न डिजिटल उत्पाद",
+    success: "डिजिटल स्टॉक लोड हुआ",
+    back: "वापस",
+    pickCompany: "डिजिटल स्टॉक देखने के लिए कंपनी चुनें।",
+    walletsSection: "प्रोवाइडर के पास क्रेडिट",
+    walletsHint:
+      "बैलेंस हर घंटे की प्रोवाइडर रीडिंग से आता है। री-ऑर्डर पॉइंट = कम बैलेंस अलर्ट की सीमा।",
+    movementsSection: "हर महीने की आवाजाही",
+    movementsHint:
+      "मापे गए महीने हर घंटे की रीडिंग जोड़ते हैं और गिने गए बैलेंस पर खत्म होते हैं। अनुमानित महीनों के टॉप-अप, बिल और बैंक लाइन से लिए जाते हैं। पहली रीडिंग ही स्टॉक की गिनती है: जो उपयोग हमारे लॉग में छूट गया, वह टॉप-अप के हिसाब से इन महीनों में बांटा जाता है।",
+    allProviders: "सभी प्रोवाइडर",
+    productsSection: "डिजिटल प्रोडक्ट",
+    productsHint: "बिक्री के आँकड़े चुने गए साल में चुकाए गए बिलों पर आधारित हैं।",
+    productsEmpty: "इस कंपनी के कैटलॉग में कोई डिजिटल प्रोडक्ट नहीं है।",
+    tieHint:
+      "अगर टॉप-अप का भुगतान करते समय उसे खर्च में दर्ज किया गया है, तो बचा हुआ क्रेडिट केवल जानकारी के लिए दिखाया जाता है।",
+    tieOk: "लेजर का प्रीपेड खाता प्रोवाइडर क्रेडिट से मेल खाता है।",
+    autoTopUp: "ऑटो टॉप-अप",
+    retired: "बंद",
+    noValue: "प्लान क्रेडिट, कोई नकद मूल्य नहीं",
+    creditsUnit: "क्रेडिट",
+  },
+  fields: {
+    companyId: "कंपनी",
+    year: "साल",
+    currency: "करेंसी",
+    walletValue: "कुल क्रेडिट",
+    prepaidLedgerBalance: "लेजर में प्रीपेड",
+    unbookedPrepaid: "बही-खाते से अंतर",
+    lowCount: "कम या खाली",
+    wallets: "वॉलेट",
+    movements: "आवाजाही",
+    products: "प्रोडक्ट",
+    provider: "प्रोवाइडर",
+    balance: "बैलेंस",
+    value: "कीमत",
+    reorderPoint: "री-ऑर्डर पॉइंट",
+    status: "स्थिति",
+    lastReading: "आखिरी रीडिंग",
+    receipts: "टॉप-अप",
+    issues: "खपत",
+    month: "महीना",
+    opening: "शुरुआती",
+    adjustments: "गिनती समायोजन",
+    closing: "अंतिम",
+    closingValue: "महीने के अंत की कीमत",
+    basis: "स्रोत",
+    product: "प्रोडक्ट",
+    sku: "SKU",
+    interval: "बिलिंग",
+    prices: "कीमतें",
+    unitsSold: "बिकी यूनिट",
+    revenue: "इनवॉइस राशि",
+    lastSold: "आखिरी बिक्री",
+  },
+  status: {
+    ok: "उपलब्ध",
+    low: "कम",
+    out: "खाली",
+    unknown: "रीडिंग नहीं",
+  },
+  basis: {
+    measured: "मापा गया",
+    estimated: "अनुमानित",
+  },
+  interval: {
+    MONTHLY: "मासिक",
+    YEARLY: "वार्षिक",
+    oneTime: "एक बार",
+  },
+  errors: {
+    validation: {
+      title: "गलत इनपुट",
+      description: "कंपनी और साल जाँचें।",
+    },
+    unauthorized: {
+      title: "साइन इन ज़रूरी",
+      description: "डिजिटल स्टॉक देखने के लिए साइन इन करें।",
+    },
+    forbidden: {
+      title: "पहुँच नहीं",
+      description: "आप इस कंपनी का स्टॉक नहीं देख सकते।",
+    },
+    notFound: {
+      title: "नहीं मिला",
+      description: "यह कंपनी मौजूद नहीं है या निष्क्रिय है।",
+    },
+    conflict: {
+      title: "टकराव",
+      description: "डेटा बदल गया, फिर से लोड करें।",
+    },
+    server: {
+      title: "सर्वर एरर",
+      description: "डिजिटल स्टॉक निकाला नहीं जा सका।",
+    },
+    network: {
+      title: "नेटवर्क एरर",
+      description: "रिक्वेस्ट सर्वर तक नहीं पहुँची।",
+    },
+    unknown: {
+      title: "अनजान एरर",
+      description: "कुछ अनपेक्षित गड़बड़ हुई।",
+    },
+    unsavedChanges: {
+      title: "बिना सेव बदलाव",
+      description: "पहले सेव करें या बदलाव हटाएँ।",
+    },
+  },
+};

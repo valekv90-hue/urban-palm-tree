@@ -1,0 +1,335 @@
+/**
+ * Who may see how a turn was paid for, and when the channel label is worth a
+ * word. One definition for every read path (list, path, export, live WS
+ * events) and every surface that renders a reply (web, native, CLI, MCP).
+ *
+ * A turn's billing receipt is `metadata.usageChannel` (the surface that ran
+ * it: web, API key, CLI/MCP, remote instance, cron, sub-run) plus
+ * `metadata.usageMeter` (an owner's metered run: source, cash cost, list
+ * value). Both describe the payer's account, so they reach only the thread
+ * owner reading their own non-shared thread. Public and shared threads, other
+ * readers and guests get the reply without them.
+ *
+ * What a turn cost in credits (`metadata.creditCost`) belongs to whoever paid
+ * for it: the thread owner, or in a public or shared thread the person who
+ * asked (the reply carries their author id). Other readers see tokens and
+ * speed, never the cost.
+ */
+
+import { DefaultFolderId } from "next-vibe/core/execution-context";
+import type { WidgetData } from "next-vibe/core/utils/json";
+import type { JwtPayloadType } from "next-vibe/identity/auth/types";
+import { UserPermissionRole } from "next-vibe/identity/roles/enum";
+import {
+  isAgentPlatform,
+  isCliPlatform,
+  type Platform,
+} from "next-vibe/platforms/platforms";
+
+import {
+  CreditUsageChannel,
+  type CreditUsageChannelValue,
+} from "@/credits/usage-channel";
+
+import type { ChatMessage } from "../../../db";
+import { messagesUseResourceChannel } from "./constants";
+import { redactCreditRefusal } from "./credit-refusal";
+
+/** The thread fields the visibility rule reads. */
+export interface UsageThreadView {
+  rootFolderId: DefaultFolderId;
+  userId: string | null;
+}
+
+/**
+ * True only for the signed-in owner of a thread that other people cannot
+ * read. Public and shared roots publish to everyone who opens them, so the
+ * receipt stays out even for the owner (what they see is what readers see).
+ */
+export function canSeeTurnBilling(
+  thread: UsageThreadView,
+  user: JwtPayloadType,
+): boolean {
+  return (
+    !user.isPublic &&
+    thread.rootFolderId !== DefaultFolderId.INCOGNITO &&
+    !messagesUseResourceChannel(thread.rootFolderId) &&
+    thread.userId !== null &&
+    thread.userId === user.id
+  );
+}
+
+/**
+ * Whether the viewer paid for this turn, as far as a reader of the thread can
+ * tell. Outside public and shared roots a thread is only open to its owner.
+ */
+export function showsTurnCost(
+  rootFolderId: DefaultFolderId,
+  authorId: string | null | undefined,
+  user: JwtPayloadType,
+): boolean {
+  return (
+    !messagesUseResourceChannel(rootFolderId) ||
+    (!user.isPublic && authorId === user.id)
+  );
+}
+
+function canReadTurnCost(
+  thread: UsageThreadView,
+  authorId: string | null,
+  user: JwtPayloadType,
+): boolean {
+  if (messagesUseResourceChannel(thread.rootFolderId)) {
+    return showsTurnCost(thread.rootFolderId, authorId, user);
+  }
+  return (
+    thread.userId === null || (!user.isPublic && thread.userId === user.id)
+  );
+}
+
+/** Drop the credits a turn cost from one stored message. */
+function redactTurnCost(message: ChatMessage, visible: boolean): ChatMessage {
+  const metadata = message.metadata;
+  if (visible || !metadata) {
+    return message;
+  }
+  return {
+    ...message,
+    metadata: {
+      ...metadata,
+      creditCost: undefined,
+      stepCreditCost: undefined,
+      turnMeter: undefined,
+      turnCreditLimit: undefined,
+      generatedMedia: metadata.generatedMedia
+        ? { ...metadata.generatedMedia, creditCost: undefined }
+        : undefined,
+      pipelineSteps: metadata.pipelineSteps?.map((step) => ({
+        ...step,
+        creditCost: undefined,
+      })),
+      variants: metadata.variants?.map((variant) => ({
+        ...variant,
+        creditCost: undefined,
+      })),
+    },
+  };
+}
+
+/** Drop the billing receipt from one stored message. */
+export function redactTurnBilling(
+  message: ChatMessage,
+  visible: boolean,
+): ChatMessage {
+  const metadata = message.metadata;
+  if (
+    visible ||
+    !metadata ||
+    (metadata.usageMeter === undefined && metadata.usageChannel === undefined)
+  ) {
+    return message;
+  }
+  return {
+    ...message,
+    metadata: { ...metadata, usageMeter: undefined, usageChannel: undefined },
+  };
+}
+
+/** Project stored metadata for the current viewer of a message. */
+export function redactMessageForViewer(
+  message: ChatMessage,
+  thread: UsageThreadView,
+  user: JwtPayloadType,
+): ChatMessage {
+  const visible = redactTurnCost(
+    redactTurnBilling(
+      redactCreditRefusal(message, thread.rootFolderId, user),
+      canSeeTurnBilling(thread, user),
+    ),
+    canReadTurnCost(thread, message.authorId, user),
+  );
+  const { metadata } = visible;
+  if (
+    !metadata ||
+    (metadata.voterIds === undefined && metadata.voteDetails === undefined)
+  ) {
+    return visible;
+  }
+
+  const ownVote =
+    user.isPublic || !Array.isArray(metadata.voteDetails)
+      ? undefined
+      : metadata.voteDetails.find((vote) => vote?.userId === user.id);
+  return {
+    ...visible,
+    metadata: {
+      ...metadata,
+      voterIds: undefined,
+      voteDetails: ownVote
+        ? [
+            {
+              userId: ownVote.userId,
+              vote: ownVote.vote,
+              timestamp: ownVote.timestamp,
+            },
+          ]
+        : undefined,
+    },
+  };
+}
+
+function isWidgetRecord(
+  value: WidgetData,
+): value is { [key: string]: WidgetData } {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    !(value instanceof Date)
+  );
+}
+
+/** Stored metadata that must not reach every reader of a shared channel. */
+const SHARED_WIRE_PRIVATE_KEYS = [
+  "usageMeter",
+  "usageChannel",
+  "voterIds",
+  "voteDetails",
+] as const;
+
+const PRIVATE_TURN_COST_KEYS = [
+  "creditCost",
+  "stepCreditCost",
+  "turnMeter",
+  "turnCreditLimit",
+] as const;
+
+const NESTED_COST_KEYS = ["generatedMedia", "pipelineSteps", "variants"] as const;
+
+function withoutNestedCost(value: WidgetData): WidgetData {
+  if (Array.isArray(value)) {
+    const next = value.map(withoutNestedCost);
+    return next.some((entry, index) => entry !== value[index]) ? next : value;
+  }
+  if (!isWidgetRecord(value) || value.creditCost === undefined) {
+    return value;
+  }
+  const rest = { ...value };
+  delete rest.creditCost;
+  return rest;
+}
+
+function stripWireMessage(entry: WidgetData): WidgetData {
+  if (!isWidgetRecord(entry) || !isWidgetRecord(entry.metadata)) {
+    return entry;
+  }
+  const metadata = { ...entry.metadata };
+  for (const key of [...SHARED_WIRE_PRIVATE_KEYS, ...PRIVATE_TURN_COST_KEYS]) {
+    delete metadata[key];
+  }
+  for (const key of NESTED_COST_KEYS) {
+    const original = metadata[key];
+    const redacted = withoutNestedCost(original);
+    if (redacted !== original) {
+      metadata[key] = redacted;
+    }
+  }
+  return { ...entry, metadata };
+}
+
+/** Remove payer metadata before delivery on the resource channel. */
+export function stripPrivateMetadataFromWire(data: WidgetData): WidgetData {
+  if (!isWidgetRecord(data) || !Array.isArray(data.messages)) {
+    return data;
+  }
+  return { ...data, messages: data.messages.map(stripWireMessage) };
+}
+
+/** Project only costs into a second, payer-only merge event. */
+export function projectPrivateTurnCosts(data: WidgetData): WidgetData {
+  if (!isWidgetRecord(data) || !Array.isArray(data.messages)) {
+    return undefined;
+  }
+  const messages = data.messages.flatMap((entry) => {
+    if (
+      !isWidgetRecord(entry) ||
+      typeof entry.id !== "string" ||
+      !isWidgetRecord(entry.metadata)
+    ) {
+      return [];
+    }
+    const metadata: Record<string, WidgetData> = {};
+    for (const key of PRIVATE_TURN_COST_KEYS) {
+      if (entry.metadata[key] !== undefined) {
+        metadata[key] = entry.metadata[key];
+      }
+    }
+    for (const key of NESTED_COST_KEYS) {
+      const value = entry.metadata[key];
+      if (withoutNestedCost(value) !== value) {
+        metadata[key] = value;
+      }
+    }
+    return Object.keys(metadata).length > 0 ? [{ id: entry.id, metadata }] : [];
+  });
+  return messages.length > 0 ? { messages } : undefined;
+}
+
+/**
+ * Client side of the owner metering rule. The server already withholds the
+ * meter from everyone else; this keeps a public/shared view clean even when
+ * a cached copy from the private view is still around.
+ */
+export function showsOwnerMetering(
+  rootFolderId: DefaultFolderId,
+  user: JwtPayloadType,
+): boolean {
+  return (
+    !user.isPublic &&
+    user.roles.includes(UserPermissionRole.ADMIN) &&
+    rootFolderId !== DefaultFolderId.INCOGNITO &&
+    !messagesUseResourceChannel(rootFolderId)
+  );
+}
+
+/** Where a reply is being read: a chat window or a terminal/agent client. */
+export type UsageViewSurface = "chat" | "cli";
+
+export function usageViewSurface(
+  platform: Platform | undefined,
+): UsageViewSurface {
+  return platform !== undefined &&
+    (isCliPlatform(platform) || isAgentPlatform(platform))
+    ? "cli"
+    : "chat";
+}
+
+const CHAT_CHANNELS: ReadonlyArray<typeof CreditUsageChannelValue> = [
+  CreditUsageChannel.WEB,
+  CreditUsageChannel.GUEST,
+  CreditUsageChannel.INCOGNITO,
+  CreditUsageChannel.NATIVE,
+];
+
+/**
+ * The channel label, only when it tells the reader something: a turn sent
+ * from a chat window is obvious in a chat window, a CLI/MCP turn is obvious
+ * in the CLI. A turn without a channel (channels are recorded since
+ * 2026-12-13, and public threads withhold them) has nothing to say. API key, remote instance, cron
+ * and sub-run turns always say where they came from.
+ */
+export function informativeUsageChannel(
+  channel: typeof CreditUsageChannelValue | null | undefined,
+  surface: UsageViewSurface,
+): typeof CreditUsageChannelValue | null {
+  if (!channel || channel === CreditUsageChannel.UNKNOWN) {
+    return null;
+  }
+  if (surface === "chat" && CHAT_CHANNELS.includes(channel)) {
+    return null;
+  }
+  if (surface === "cli" && channel === CreditUsageChannel.CLI_MCP) {
+    return null;
+  }
+  return channel;
+}

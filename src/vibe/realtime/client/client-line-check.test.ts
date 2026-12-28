@@ -1,0 +1,404 @@
+import { afterEach, beforeEach, expect, it, jest, spyOn } from "bun:test";
+
+import type { EndpointLogger } from "../../logger/types";
+import { EVENT_STREAM_UNKNOWN } from "../core/event-stream";
+import type {
+  RealtimeCloseEvent,
+  RealtimeMessageEvent,
+  RealtimeSocket,
+} from "./event-stream-socket";
+import { askHub } from "./line-check";
+
+/**
+ * A page that lost its connection returns within seconds after the line works
+ * again, not at the end of a fixed wait (T-167: 53 s until a finished video
+ * showed). One small question to the hub decides that, and also whether a
+ * silent connection is dead or only waits on a slow line.
+ */
+
+type FixtureEvent = RealtimeMessageEvent & RealtimeCloseEvent;
+
+class TestSocket implements RealtimeSocket {
+  static readonly CONNECTING = 0;
+  static readonly OPEN = 1;
+  static readonly CLOSING = 2;
+  static readonly CLOSED = 3;
+  static readonly sockets: TestSocket[] = [];
+
+  readyState = TestSocket.CONNECTING;
+  closeRequest: { code: number; reason: string } | null = null;
+  private readonly listeners = new Map<
+    string,
+    Set<(event: FixtureEvent) => void>
+  >();
+
+  constructor(readonly url: string) {
+    TestSocket.sockets.push(this);
+  }
+
+  addEventListener(type: "open" | "error", listener: () => void): void;
+  addEventListener(
+    type: "message",
+    listener: (event: RealtimeMessageEvent) => void,
+  ): void;
+  addEventListener(
+    type: "close",
+    listener: (event: RealtimeCloseEvent) => void,
+  ): void;
+  addEventListener(type: string, listener: (event: FixtureEvent) => void): void {
+    const listeners = this.listeners.get(type) ?? new Set();
+    listeners.add(listener);
+    this.listeners.set(type, listeners);
+  }
+
+  private emit(type: string, event: Partial<FixtureEvent> = {}): void {
+    for (const listener of this.listeners.get(type) ?? []) {
+      listener({ code: 0, reason: "", wasClean: false, data: "", ...event });
+    }
+  }
+
+  send(): void {
+    // The tests answer by themselves.
+  }
+
+  close(code = 1000, reason = ""): void {
+    this.closeRequest = { code, reason };
+    this.drop();
+  }
+
+  open(): void {
+    this.readyState = TestSocket.OPEN;
+    this.emit("open");
+    this.receive({ type: "heartbeat" });
+    this.receive({ type: "subscribed", channel, cursor: 5, complete: true });
+  }
+
+  drop(reason = ""): void {
+    if (this.readyState === TestSocket.CLOSED) {
+      return;
+    }
+    this.readyState = TestSocket.CLOSED;
+    this.emit("close", { code: 1006, reason });
+  }
+
+  receive(frame: object): void {
+    this.emit("message", { data: JSON.stringify(frame) });
+  }
+}
+
+const channel = "user/u1/ws-line";
+const logger: EndpointLogger = {
+  isDebugEnabled: false,
+  debug: () => undefined,
+  info: () => undefined,
+  warn: () => undefined,
+  vibe: () => undefined,
+  error: () => undefined,
+};
+
+const fakeDocument = Object.assign(new EventTarget(), {
+  visibilityState: "visible",
+  cookie: "",
+});
+const fakeWindow = Object.assign(new EventTarget(), {
+  location: { protocol: "https:", host: "example.com" },
+});
+for (const [name, value] of [
+  ["window", fakeWindow],
+  ["document", fakeDocument],
+  ["WebSocket", TestSocket],
+] as const) {
+  Object.defineProperty(globalThis, name, { configurable: true, value });
+}
+Object.defineProperty(navigator, "onLine", { configurable: true, value: true });
+
+let lineWorks = true;
+let questions = 0;
+/** When the hub last heard from the connection, in its answer; null: unsaid. */
+let heardAt: number | null = null;
+const restore: Array<() => void> = [];
+/** The client keeps its times between tests: the clock never goes back. */
+let clock = Date.now();
+
+beforeEach(() => {
+  jest.useFakeTimers();
+  jest.setSystemTime(clock);
+  // Both clocks move together, or the page reads the test as a device sleep.
+  const startedAt = Date.now();
+  const performanceNow = spyOn(performance, "now").mockImplementation(
+    () => Date.now() - startedAt,
+  );
+  const hub = spyOn(globalThis, "fetch").mockImplementation(
+    Object.assign(
+      () => {
+        questions++;
+        return lineWorks
+          ? Promise.resolve(
+              Response.json({
+                error: EVENT_STREAM_UNKNOWN,
+                ...(heardAt !== null && { heardMsAgo: Date.now() - heardAt }),
+              }),
+            )
+          : Promise.reject(new TypeError("Failed to fetch"));
+      },
+      { preconnect: () => undefined },
+    ),
+  );
+  restore.push(
+    () => performanceNow.mockRestore(),
+    () => hub.mockRestore(),
+  );
+  lineWorks = true;
+  questions = 0;
+  heardAt = null;
+  fakeDocument.visibilityState = "visible";
+});
+
+afterEach(() => {
+  // Timers of the shared client end here, not with the fake clock.
+  jest.advanceTimersByTime(10_000);
+  clock = Date.now() + 1_000;
+  for (const undo of restore.splice(0)) {
+    undo();
+  }
+  jest.useRealTimers();
+});
+
+it("rejects a hub-shaped answer carried by a failed HTTP response", async () => {
+  spyOn(globalThis, "fetch").mockResolvedValueOnce(
+    Response.json({ error: EVENT_STREAM_UNKNOWN, heardMsAgo: 0 }, { status: 503 }),
+  );
+  expect(await askHub(1_000)).toEqual({ answered: false, heardMsAgo: null });
+});
+
+/** Moves the clock in small steps so that answers arrive in between. */
+async function pass(ms: number, step?: () => void): Promise<void> {
+  for (let at = 0; at < ms; at += 100) {
+    jest.advanceTimersByTime(100);
+    for (let i = 0; i < 20; i++) {
+      await Promise.resolve();
+    }
+    step?.();
+  }
+}
+
+const latest = (): TestSocket => {
+  const socket = TestSocket.sockets.at(-1);
+  if (!socket) {
+    // oxlint-disable-next-line restricted/restricted-syntax -- a test without a socket cannot continue
+    throw new Error("the client opened no socket");
+  }
+  return socket;
+};
+
+async function openPage(): Promise<{ socket: TestSocket; leave: () => void }> {
+  const { subscribeToChannel } = await import("./client");
+  const leave = subscribeToChannel(
+    channel,
+    "__event__",
+    () => undefined,
+    "en-US",
+    logger,
+  );
+  // A failed test must not leave its subscription to the next one.
+  restore.push(leave);
+  await pass(500);
+  const socket = latest();
+  socket.open();
+  await pass(200);
+  return { socket, leave };
+}
+
+/** The line is cut: every attempt fails until it is back. */
+async function cutFor(ms: number, socket: TestSocket): Promise<void> {
+  lineWorks = false;
+  socket.drop();
+  await pass(ms, () => latest().drop());
+}
+
+it("returns within seconds after a long outage, and asks nothing while hidden", async () => {
+  const { socket, leave } = await openPage();
+  expect(questions).toBe(0);
+  await cutFor(120_000, socket);
+  const attempts = TestSocket.sockets.length;
+  // Every 3 to 6 s, not more.
+  expect(questions).toBeGreaterThanOrEqual(18);
+  expect(questions).toBeLessThanOrEqual(40);
+
+  fakeDocument.visibilityState = "hidden";
+  await pass(6_000, () => latest().drop());
+  questions = 0;
+  await pass(60_000, () => latest().drop());
+  expect(questions).toBe(0);
+  fakeDocument.visibilityState = "visible";
+  fakeDocument.dispatchEvent(new Event("visibilitychange"));
+  await pass(20_000, () => latest().drop());
+
+  lineWorks = true;
+  const before = TestSocket.sockets.length;
+  expect(before).toBeGreaterThanOrEqual(attempts);
+  await pass(6_500);
+  expect(TestSocket.sockets.length).toBe(before + 1);
+  latest().open();
+  questions = 0;
+  await pass(15_000);
+  expect(questions).toBe(0);
+  leave();
+});
+
+it("slows down when the hub answers but no connection opens", async () => {
+  const { socket, leave } = await openPage();
+  socket.drop();
+  await pass(120_000, () => latest().drop());
+  const before = TestSocket.sockets.length;
+  await pass(120_000, () => latest().drop());
+  // Not one attempt for each of the roughly 27 answers.
+  expect(TestSocket.sockets.length - before).toBeLessThanOrEqual(6);
+  fakeWindow.dispatchEvent(new Event("pointerdown"));
+  latest().open();
+  await pass(500);
+  leave();
+});
+
+it("a click or key press tries at once, at most every 2 s", async () => {
+  const { socket, leave } = await openPage();
+  await cutFor(90_000, socket);
+  const before = TestSocket.sockets.length;
+  fakeWindow.dispatchEvent(new Event("keydown"));
+  expect(TestSocket.sockets.length).toBe(before + 1);
+  latest().drop();
+  fakeWindow.dispatchEvent(new Event("keydown"));
+  expect(TestSocket.sockets.length).toBe(before + 1);
+  await pass(2_000, () => latest().drop());
+  fakeWindow.dispatchEvent(new Event("pointerdown"));
+  latest().open();
+  await pass(500);
+  // Connected: input costs nothing.
+  const connected = TestSocket.sockets.length;
+  fakeWindow.dispatchEvent(new Event("keydown"));
+  expect(TestSocket.sockets.length).toBe(connected);
+  leave();
+});
+
+it("keeps a silent connection while the line itself is silent, and after a late answer", async () => {
+  const { socket, leave } = await openPage();
+  // The line stalls: neither the socket nor the hub answers.
+  lineWorks = false;
+  fakeDocument.dispatchEvent(new Event("resume"));
+  await pass(15_000);
+  expect(questions).toBeGreaterThan(0);
+  expect(socket.closeRequest).toBeNull();
+  // The stall ends: the held-back frames arrive right behind the answer.
+  lineWorks = true;
+  await pass(500);
+  socket.receive({ type: "subscribed", channel, cursor: 5, complete: true });
+  await pass(8_000);
+  expect(socket.closeRequest).toBeNull();
+  leave();
+});
+
+it.each([
+  { heard: "before the question", closedAfter3s: true },
+  { heard: "after the question", closedAfter3s: false },
+])("a woken page replaces a silent socket early only when the hub never got its question: heard $heard", async ({ closedAfter3s }) => {
+  // An earlier test may have used up the one replacement on proof.
+  await pass(70_000);
+  const { socket: first, leave } = await openPage();
+  // A fresh connection whose quick ack is measured: the question is due in 2 s.
+  first.drop();
+  await pass(600);
+  const socket = latest();
+  socket.open();
+  const before = Date.now();
+  await pass(300);
+  fakeDocument.dispatchEvent(new Event("resume"));
+  heardAt = closedAfter3s ? before : Date.now() + 1;
+  // Once it is closed the page has no connection and asks at a random moment
+  // whether the line is back: only questions about this socket count.
+  let askedAboutSocket = 0;
+  await pass(3_500, () => {
+    if (socket.closeRequest === null) {
+      askedAboutSocket = questions;
+    }
+  });
+  expect(askedAboutSocket).toBe(1);
+  expect(socket.closeRequest !== null).toBe(closedAfter3s);
+  if (!closedAfter3s) {
+    // The slow phone line delivers the answer after all: nothing reconnects.
+    socket.receive({ type: "subscribed", channel, cursor: 5, complete: true });
+    await pass(8_000);
+    expect(socket.closeRequest).toBeNull();
+  }
+  leave();
+});
+
+it("a busy page hears the answer that waited behind its own timer", async () => {
+  const { socket: first, leave } = await openPage();
+  // A fresh connection: nothing measured yet, the question may take 5 s.
+  first.drop();
+  await pass(600);
+  const socket = latest();
+  socket.open();
+  await pass(200);
+  fakeDocument.dispatchEvent(new Event("resume"));
+  await pass(5_200);
+  // Unanswered, but the hub answers over HTTP.
+  expect(questions).toBe(1);
+  expect(socket.closeRequest).toBeNull();
+  // The page is busy for 3 s: its overdue timer runs before the message that
+  // arrived meanwhile.
+  jest.setSystemTime(Date.now() + 3_000);
+  await pass(1_000);
+  expect(socket.closeRequest).toBeNull();
+  socket.receive({ type: "subscribed", channel, cursor: 5, complete: true });
+  await pass(8_000);
+  expect(socket.closeRequest).toBeNull();
+  leave();
+});
+
+it.each([
+  { reason: "", waitMs: 6_500 },
+  { reason: "event-stream-read-failed:TypeError", waitMs: 500 },
+  { reason: "long-poll-network:response-body", waitMs: 500 },
+])("races a stalled HTTP recovery with a WebSocket: $reason", async ({ reason, waitMs }) => {
+  const reconnectJitter = spyOn(Math, "random").mockReturnValue(0);
+  restore.push(() => reconnectJitter.mockRestore());
+  const { describeRealtimeTransport, registerEventStreamTransport } =
+    await import("./client");
+  const streams: TestSocket[] = [];
+  const unregister = registerEventStreamTransport((url) => {
+    const stream = new TestSocket(url);
+    streams.push(stream);
+    return stream;
+  });
+  const { socket, leave } = await openPage();
+  // Upgrades fail until the page uses the stream.
+  socket.drop();
+  for (let elapsed = 0; elapsed < 30_000 && streams.length === 0; elapsed += 100) {
+    await pass(100, () => {
+      if (latest().url.startsWith("wss:")) {
+        latest().drop();
+      }
+    });
+  }
+  expect(describeRealtimeTransport().transport).toBe("event-stream");
+  streams.at(-1)?.open();
+  await pass(1_000);
+
+  // Neither replacement HTTP requests nor the line check get an answer.
+  // When the original close identified a failed body, that is enough to race.
+  lineWorks = reason === "";
+  streams.at(-1)?.drop(reason);
+  const before = TestSocket.sockets.length;
+  const upgrades = (): TestSocket[] =>
+    TestSocket.sockets.slice(before).filter((s) => s.url.startsWith("wss:"));
+  await pass(waitMs);
+  expect(upgrades()).toHaveLength(1);
+  upgrades()[0]?.open();
+  await pass(500);
+  expect(describeRealtimeTransport().transport).toBe("websocket");
+  latest().open();
+  await pass(500);
+  leave();
+  unregister();
+});

@@ -1,0 +1,457 @@
+diff --git a/dist/esm/core/router-code-splitter-plugin.js b/dist/esm/core/router-code-splitter-plugin.js
+--- a/dist/esm/core/router-code-splitter-plugin.js
++++ b/dist/esm/core/router-code-splitter-plugin.js
+@@ -5,13 +5,50 @@
+ import { getFrameworkHmrCompilerPlugins } from "./code-splitter/plugins/framework-plugins.js";
+ import { createRouterPluginContext } from "./router-plugin-context.js";
+ import { fileURLToPath, pathToFileURL } from "node:url";
+-import { decodeIdentifier, logDiff } from "@tanstack/router-utils";
++import { decodeIdentifier, logDiff, parseAst } from "@tanstack/router-utils";
+ //#region src/core/router-code-splitter-plugin.ts
+ /**
+ * It is important to familiarize yourself with how the code-splitting works in this plugin.
+ * https://github.com/TanStack/router/pull/3355
+ */
+ var CODE_SPLITTER_PLUGIN_NAME = "tanstack-router:code-splitter:compile-reference-file";
++// Cold Vite requests can compile many routes in one microtask burst. Run
++// short batches so the dev server can process timers and I/O between them.
++const VITE_DEV_REFERENCE_BATCH_MS = 24;
++const viteDevReferences = [];
++function flushViteDevReferences() {
++	const deadline = performance.now() + VITE_DEV_REFERENCE_BATCH_MS;
++	let compile;
++	while ((compile = viteDevReferences.shift())) {
++		compile();
++		if (performance.now() >= deadline) break;
++	}
++	if (viteDevReferences.length) setImmediate(flushViteDevReferences);
++}
++function compileViteDevReference(compile) {
++	const shouldSchedule = viteDevReferences.length === 0;
++	const result = new Promise((resolve, reject) => {
++		viteDevReferences.push(() => {
++			try {
++				resolve(compile());
++			} catch (error) {
++				reject(error);
++			}
++		});
++	});
++	if (shouldSchedule) setImmediate(flushViteDevReferences);
++	return result;
++}
++// These generated next-vibe shells defer the endpoint import to the handler.
++// They have no split targets. Match the complete shell so custom route code
++// and future generator output fall through to the normal compiler.
++var vibeApiRouteShell = new RegExp(
++	'^// AUTO-GENERATED from [^\\r\\n]+\\r?\\n' +
++	'import \\{ createFileRoute \\} from "@tanstack/react-router";\\s*' +
++	'import \\{ wrapNextApiRoute \\} from "\\.\\./nextjs-compat-wrapper";\\s*' +
++	'export const Route = createFileRoute\\(\\s*"/api/[^"\\r\\n]+"\\s*,?\\s*\\)\\(' +
++	'\\s*\\{\\s*server: \\{\\s*handlers: wrapNextApiRoute\\(\\s*\\(\\) =>\\s*import\\("@/[^"\\r\\n]+"\\),\\s*\\),\\s*\\},\\s*\\}\\s*,?\\s*\\);\\s*$'
++);
+ /**
+ * JSX transformation plugins grouped by framework.
+ * These plugins must come AFTER the TanStack Router plugin in the Vite config.
+@@ -43,6 +80,7 @@
+ function createRouterCodeSplitterPlugin(options = {}, routerPluginContext) {
+ 	let ROOT = process.cwd();
+ 	let userConfig;
++	let isViteDev = false;
+ 	let addHmr;
+ 	let hmrStyle;
+ 	let compilerPlugins;
+@@ -67,13 +105,16 @@
+ 		return userConfig.codeSplittingOptions?.splitBehavior;
+ 	};
+ 	const handleCompilingReferenceFile = (code, id, generatorNodeInfo) => {
++		if (!isProduction && !addHmr && compilerPlugins.length === 0 && !userConfig.codeSplittingOptions?.deleteNodes?.length && !getShouldSplitFn() && vibeApiRouteShell.test(code)) return null;
+ 		if (debug) console.info("Compiling Route: ", id);
+-		const fromCode = detectCodeSplitGroupingsFromRoute({
+-			code,
+-			filename: id
+-		});
+-		if (fromCode.groupings !== void 0) {
+-			const res = splitGroupingsSchema.safeParse(fromCode.groupings);
++		// Reuse the parsed route across grouping, binding, and reference passes in dev.
++		// A grouping key can only be present literally or through an escape.
++		const ast = isProduction ? void 0 : parseAst({ code, filename: id });
++		const fromCode = isProduction || /codeSplitGroupings|\\/.test(code)
++			? detectCodeSplitGroupingsFromRoute({ code, filename: id }, ast).groupings
++			: void 0;
++		if (fromCode !== void 0) {
++			const res = splitGroupingsSchema.safeParse(fromCode);
+ 			if (!res.success) {
+ 				const message = res.error.issues.map((e) => e.message).join(". ");
+ 				throw new Error(`The groupings for the route "${id}" are invalid.\n${message}`);
+@@ -87,12 +128,12 @@
+ 				throw new Error(`The groupings returned when using \`splitBehavior\` for the route "${id}" are invalid.\n${message}`);
+ 			}
+ 		}
+-		const splitGroupings = fromCode.groupings ?? pluginSplitBehavior ?? getGlobalCodeSplitGroupings();
++		const splitGroupings = fromCode ?? pluginSplitBehavior ?? getGlobalCodeSplitGroupings();
+ 		const sharedBindings = computeSharedBindings({
+ 			code,
+ 			filename: id,
+ 			codeSplitGroupings: splitGroupings
+-		});
++		}, ast);
+ 		if (sharedBindings.size > 0) sharedBindingsMap.set(id, sharedBindings);
+ 		else sharedBindingsMap.delete(id);
+ 		const compiledReferenceRoute = compileCodeSplitReferenceRoute({
+@@ -107,7 +148,7 @@
+ 			hmrRouteId: generatorNodeInfo.routeId,
+ 			sharedBindings: sharedBindings.size > 0 ? sharedBindings : void 0,
+ 			compilerPlugins
+-		});
++		}, ast, !isProduction && !userConfig.codeSplittingOptions?.compilerPlugins?.length && sharedBindings.size === 0);
+ 		if (compiledReferenceRoute === null) {
+ 			if (debug) console.info(`No changes made to route "${id}", skipping code-splitting.`);
+ 			return null;
+@@ -152,13 +193,15 @@
+ 				handler(code, id) {
+ 					const normalizedId = normalizePath(id);
+ 					const generatorFileInfo = routerPluginContext.routesByFile.get(normalizedId);
+-					if (generatorFileInfo) return handleCompilingReferenceFile(code, normalizedId, generatorFileInfo);
+-					return null;
++					if (!generatorFileInfo) return null;
++					if (isViteDev) return compileViteDevReference(() => handleCompilingReferenceFile(code, normalizedId, generatorFileInfo));
++					return handleCompilingReferenceFile(code, normalizedId, generatorFileInfo);
+ 				}
+ 			},
+ 			vite: {
+ 				configResolved(config) {
+ 					isProduction = config.command === "build";
++					isViteDev = config.command === "serve";
+ 					ROOT = config.root;
+ 					initUserConfig();
+ 					const routerPluginIndex = config.plugins.findIndex((p) => p.name === CODE_SPLITTER_PLUGIN_NAME);
+diff --git a/dist/esm/core/code-splitter/compilers.js b/dist/esm/core/code-splitter/compilers.js
+--- a/dist/esm/core/code-splitter/compilers.js
++++ b/dist/esm/core/code-splitter/compilers.js
+@@ -71,17 +71,23 @@
+ * AND at least one non-split property. Only locally-declared module-level
+ * bindings are candidates (not imports — bundlers dedupe those).
+ */
+-function computeSharedBindings(opts) {
+-	const ast = parseAst(opts);
++function computeSharedBindings(opts, parsedAst) {
++	const ast = parsedAst ?? parseAst(opts);
+ 	const localModuleLevelBindings = /* @__PURE__ */ new Set();
+ 	for (const node of ast.program.body) collectLocalBindingsFromStatement(node, localModuleLevelBindings);
+ 	localModuleLevelBindings.delete("Route");
+ 	if (localModuleLevelBindings.size === 0) return /* @__PURE__ */ new Set();
+ 	function findIndexForSplitNode(str) {
+ 		return opts.codeSplitGroupings.findIndex((group) => group.includes(str));
+ 	}
+ 	let routeOptions;
+-	babel.traverse(ast, { CallExpression(path) {
++	// A sole direct route with inline options needs no scoped lookup.
++	const directRoute = parsedAst ? findDirectFileRoute(ast.program) : -1;
++	if (directRoute !== -1) {
++		const options = ast.program.body[directRoute].declaration.declarations[0].init.arguments[0];
++		if (t.isObjectExpression(options)) routeOptions = options;
++	}
++	if (!routeOptions) babel.traverse(ast, { CallExpression(path) {
+ 		if (!t.isIdentifier(path.node.callee)) return;
+ 		if (!splittableCreateRouteFns.includes(path.node.callee.name)) return;
+ 		if (t.isCallExpression(path.parentPath.node)) {
+@@ -108,12 +114,19 @@
+ 		if (groupIndex === -1) hasNonSplit = true;
+ 		else splitGroupsPresent.add(groupIndex);
+ 	}
+-	if (!hasNonSplit && splitGroupsPresent.size < 2) return /* @__PURE__ */ new Set();
++	if (splitGroupsPresent.size === 0 || (!hasNonSplit && splitGroupsPresent.size < 2)) return /* @__PURE__ */ new Set();
+ 	const declMap = buildDeclarationMap(ast);
+-	const depGraph = buildDependencyGraph(declMap, localModuleLevelBindings);
++	// Detect bindings that depend on Route without scanning Route's own body.
++	declMap.delete("Route");
+ 	const allLocalBindings = new Set(localModuleLevelBindings);
+ 	allLocalBindings.add("Route");
+ 	const fullDepGraph = buildDependencyGraph(declMap, allLocalBindings);
++	// Keep Route edges for cycle detection without walking the declarations twice.
++	const depGraph = new Map(fullDepGraph);
++	for (const [name, dependencies] of depGraph) {
++		if (!dependencies.has("Route")) continue;
++		depGraph.set(name, new Set([...dependencies].filter((dependency) => dependency !== "Route")));
++	}
+ 	const refsByGroup = /* @__PURE__ */ new Map();
+ 	for (const prop of routeOptions.properties) {
+ 		if (!t.isObjectProperty(prop)) continue;
+@@ -180,9 +193,25 @@
+ 		return true;
+ 	});
+ }
+-function compileCodeSplitReferenceRoute(opts) {
+-	const ast = parseAst(opts);
+-	const refIdents = findReferencedIdentifiers(ast);
++function findDirectFileRoute(program) {
++	const index = program.body.findIndex((statement) => {
++		if (!t.isExportNamedDeclaration(statement) || !t.isVariableDeclaration(statement.declaration)) return false;
++		const [declaration] = statement.declaration.declarations;
++		return statement.declaration.declarations.length === 1 &&
++			t.isIdentifier(declaration.id, { name: "Route" }) &&
++			t.isCallExpression(declaration.init) &&
++			t.isCallExpression(declaration.init.callee) &&
++			t.isIdentifier(declaration.init.callee.callee, { name: "createFileRoute" });
++	});
++	if (index < 0) return -1;
++	let factories = 0;
++	t.traverseFast(program, (node) => {
++		if (t.isCallExpression(node) && t.isIdentifier(node.callee) && allCreateRouteFns.includes(node.callee.name)) factories++;
++	});
++	return factories === 1 ? index : -1;
++}
++function compileCodeSplitReferenceRoute(opts, ast = parseAst(opts), optimizeTraversal = false) {
++	const refIdents = findReferencedIdentifiers(ast, optimizeTraversal);
+ 	const knownExportedIdents = /* @__PURE__ */ new Set();
+ 	function findIndexForSplitNode(str) {
+ 		return opts.codeSplitGroupings.findIndex((group) => group.includes(str));
+@@ -207,9 +236,17 @@
+ 		* `import '../shared/imported'`
+ 		*/
+ 		const removableImportPaths = /* @__PURE__ */ new Set([]);
+-		programPath.traverse({ CallExpression: (path) => {
++		let scopeNeedsCrawl = false;
++		const refreshScope = () => {
++			if (scopeNeedsCrawl) {
++				programPath.scope.crawl();
++				scopeNeedsCrawl = false;
++			}
++		};
++		const visitRouteCall = (path) => {
+ 			if (!t.isIdentifier(path.node.callee)) return;
+ 			if (!allCreateRouteFns.includes(path.node.callee.name)) return;
++			refreshScope();
+ 			createRouteFn = path.node.callee.name;
+ 			function babelHandleReference(routeOptions) {
+ 				const hasImportedOrDefinedIdentifier = (name) => {
+@@ -217,6 +254,8 @@
+ 				};
+ 				const addRouteHmr = (insertionPath, routeOptions) => {
+ 					if (!opts.addHmr || hmrAdded) return;
++					// Refresh before the HMR hooks read program bindings.
++					refreshScope();
+ 					opts.compilerPlugins?.forEach((plugin) => {
+ 						if ((plugin.onAddHmr?.({
+ 							programPath,
+@@ -280,13 +319,14 @@
+ 								const codeSplitGroup = [...new Set(opts.codeSplitGroupings[codeSplitGroupingByKey])];
+ 								if (!SPLIT_NODES_CONFIG.has(key)) return;
+ 								if (t.isBooleanLiteral(prop.value) || t.isNullLiteral(prop.value) || t.isIdentifier(prop.value) && prop.value.name === "undefined") return;
++								refreshScope();
+ 								const splitNodeMeta = SPLIT_NODES_CONFIG.get(key);
+ 								const splitUrl = addSplitSearchParamToFilename(opts.filename, codeSplitGroup);
+ 								if (splitNodeMeta.splitStrategy === "lazyRouteComponent") {
+ 									const value = prop.value;
+ 									let shouldSplit = true;
+ 									if (t.isIdentifier(value)) {
+-										const existingImportPath = getImportSpecifierAndPathFromLocalName(programPath, value.name).path;
++										const existingImportPath = findImportSource(ast, value.name);
+ 										if (existingImportPath) removableImportPaths.add(existingImportPath);
+ 										const isExported = hasExport(ast, value);
+ 										if (isExported) knownExportedIdents.add(value.name);
+@@ -322,7 +362,7 @@
+ 									const value = prop.value;
+ 									let shouldSplit = true;
+ 									if (t.isIdentifier(value)) {
+-										const existingImportPath = getImportSpecifierAndPathFromLocalName(programPath, value.name).path;
++										const existingImportPath = findImportSource(ast, value.name);
+ 										if (existingImportPath) removableImportPaths.add(existingImportPath);
+ 										const isExported = hasExport(ast, value);
+ 										if (isExported) knownExportedIdents.add(value.name);
+@@ -337,7 +377,10 @@
+ 								}
+ 							}
+ 						}
+-						programPath.scope.crawl();
++						// In dev, the last split can leave this to the DCE pass,
++						// which rebuilds scope before inspecting any bindings.
++						if (optimizeTraversal) scopeNeedsCrawl = true;
++						else programPath.scope.crawl();
+ 					});
+ 					addRouteHmr(insertionPath, routeOptions);
+ 				}
+@@ -347,7 +390,16 @@
+ 				const caller = resolveIdentifier(path, path.parentPath.node.init);
+ 				if (t.isCallExpression(caller)) babelHandleReference(resolveIdentifier(path, caller.arguments[0]));
+ 			}
+-		} });
++		};
++		// Generated file routes have one direct factory call. Find it on the
++		// parsed nodes and create a scoped path only for that call.
++		const directRoute = optimizeTraversal ? findDirectFileRoute(ast.program) : -1;
++		if (directRoute === -1) {
++			programPath.traverse({ CallExpression: visitRouteCall });
++		} else {
++			const declaration = programPath.get("body")[directRoute].get("declaration").get("declarations")[0];
++			visitRouteCall(declaration.get("init").get("callee"));
++		}
+ 		/**
+ 		* If the component for the route is being imported,
+ 		* and it's not being used, remove the import statement
+@@ -375,6 +427,9 @@
+ 				programPath.pushContainer("body", t.exportNamedDeclaration(null, reExportSpecifiers, t.stringLiteral(sharedModuleUrl)));
+ 			}
+ 		}
++		// The scoped passes above have already visited the route. The outer
++		// traversal only owns this Program visitor.
++		programPath.skip();
+ 	} } });
+ 	if (!modified) return null;
+ 	deadCodeElimination(ast, refIdents);
+@@ -585,8 +640,7 @@
+ * This function should read get the options from by searching for the key `codeSplitGroupings`
+ * on createFileRoute and return it's values if it exists, else return undefined
+ */
+-function detectCodeSplitGroupingsFromRoute(opts) {
+-	const ast = parseAst(opts);
++function detectCodeSplitGroupingsFromRoute(opts, ast = parseAst(opts)) {
+ 	let codeSplitGroupings = void 0;
+ 	babel.traverse(ast, { Program: { enter(programPath) {
+ 		programPath.traverse({ CallExpression(path) {
+@@ -626,20 +680,13 @@
+ 		"For the best optimization, these items should either have their export statements removed, or be imported from another location that is not a route file."
+ 	].join("\n");
+ }
+-function getImportSpecifierAndPathFromLocalName(programPath, name) {
+-	let specifier = null;
+-	let path = null;
+-	programPath.traverse({ ImportDeclaration(importPath) {
+-		const found = importPath.node.specifiers.find((targetSpecifier) => targetSpecifier.local.name === name);
+-		if (found) {
+-			specifier = found;
+-			path = importPath.node.source.value;
+-		}
+-	} });
+-	return {
+-		specifier,
+-		path
+-	};
++function findImportSource(ast, name) {
++	let source = null;
++	// This lookup needs only node data. Avoid constructing Babel paths and scopes.
++	t.traverseFast(ast, (node) => {
++		if (t.isImportDeclaration(node) && node.specifiers.some((specifier) => specifier.local.name === name)) source = node.source.value;
++	});
++	return source;
+ }
+ function resolveIdentifier(path, node) {
+ 	if (t.isIdentifier(node)) {
+@@ -671,38 +718,22 @@
+ 	}
+ }
+ function hasExport(ast, node) {
+-	let found = false;
+-	babel.traverse(ast, {
+-		ExportNamedDeclaration(path) {
+-			if (path.node.declaration) {
+-				if (t.isVariableDeclaration(path.node.declaration)) path.node.declaration.declarations.forEach((decl) => {
+-					if (t.isVariableDeclarator(decl)) {
+-						if (t.isIdentifier(decl.id)) {
+-							if (decl.id.name === node.name) found = true;
+-						} else if (t.isObjectPattern(decl.id) || t.isArrayPattern(decl.id)) {
+-							if (collectIdentifiersFromPattern(decl.id).includes(node.name)) found = true;
+-						}
+-					}
+-				});
+-				if (t.isFunctionDeclaration(path.node.declaration)) {
+-					if (t.isIdentifier(path.node.declaration.id)) {
+-						if (path.node.declaration.id.name === node.name) found = true;
+-					}
+-				}
+-			}
+-		},
+-		ExportDefaultDeclaration(path) {
+-			if (t.isIdentifier(path.node.declaration)) {
+-				if (path.node.declaration.name === node.name) found = true;
+-			}
+-			if (t.isFunctionDeclaration(path.node.declaration)) {
+-				if (t.isIdentifier(path.node.declaration.id)) {
+-					if (path.node.declaration.id.name === node.name) found = true;
+-				}
+-			}
+-		}
+-	});
+-	return found;
++	return t.traverseFast(ast, (current) => {
++		let found = false;
++		if (t.isExportNamedDeclaration(current)) {
++			const { declaration } = current;
++			if (t.isVariableDeclaration(declaration)) {
++				found = declaration.declarations.some(({ id }) => t.isIdentifier(id) ? id.name === node.name : collectIdentifiersFromPattern(id).includes(node.name));
++			} else if (t.isFunctionDeclaration(declaration)) {
++				found = declaration.id?.name === node.name;
++			}
++		} else if (t.isExportDefaultDeclaration(current)) {
++			const { declaration } = current;
++			if (t.isIdentifier(declaration)) found = declaration.name === node.name;
++			else if (t.isFunctionDeclaration(declaration)) found = declaration.id?.name === node.name;
++		}
++		if (found) return t.traverseFast.stop;
++	});
+ }
+ function removeExports(ast, node) {
+ 	let removed = false;
+diff --git a/dist/esm/core/hmr/vite-adapter.js b/dist/esm/core/hmr/vite-adapter.js
+--- a/dist/esm/core/hmr/vite-adapter.js
++++ b/dist/esm/core/hmr/vite-adapter.js
+@@ -1,5 +1,6 @@
+ import { getHandleRouteUpdateCode } from "./handle-route-update.js";
+ import * as template from "@babel/template";
++import * as t from "@babel/types";
+ //#region src/core/hmr/vite-adapter.ts
+ /**
+ * Emits HMR accept code for Vite / native ESM HMR: `import.meta.hot.accept`
+@@ -9,15 +10,20 @@
+ * plugins handle component body patching via their own accept boundaries — but
+ * we take it for API symmetry with `createWebpackHmrStatement`.
+ */
++// A dev server reuses the same HMR body for its routes. Parse it once
++// for each option set and substitute a new route expression into each AST.
++const hmrTemplates = new Map();
+ function createViteHmrStatement(stableRouteOptionKeys, opts = {}) {
+-	const handleRouteUpdateCode = getHandleRouteUpdateCode(stableRouteOptionKeys);
+-	const routeIdFallback = typeof opts.routeId === "string" ? JSON.stringify(opts.routeId) : "Route.id";
+-	return [template.statement(`
++	const key = JSON.stringify(stableRouteOptionKeys);
++	let buildHmr = hmrTemplates.get(key);
++	if (!buildHmr) {
++		const handleRouteUpdateCode = getHandleRouteUpdateCode(stableRouteOptionKeys);
++		buildHmr = template.statement(`
+ if (import.meta.hot) {
+   const hot = import.meta.hot
+   const hotData = hot.data ??= {}
+   const handleRouteUpdate = ${handleRouteUpdateCode}
+-  const initialRouteId = ${routeIdFallback} ?? hotData['tsr-route-id']
++  const initialRouteId = %%routeIdFallback%% ?? hotData['tsr-route-id']
+   if (initialRouteId) {
+     hotData['tsr-route-id'] = initialRouteId
+   }
+@@ -31,7 +37,7 @@
+   }
+   hot.accept((newModule) => {
+     if (Route && newModule && newModule.Route) {
+-      const routeId = hotData['tsr-route-id'] ?? ${routeIdFallback}
++      const routeId = hotData['tsr-route-id'] ?? %%routeIdFallback%%
+       if (routeId) {
+         hotData['tsr-route-id'] = routeId
+       }
+@@ -43,7 +49,16 @@
+     }
+     })
+ }
+-`, { syntacticPlaceholders: true })()];
++`, { syntacticPlaceholders: true });
++		hmrTemplates.set(key, buildHmr);
++	}
++	const routeIdFallback = typeof opts.routeId === "string"
++		? t.stringLiteral(opts.routeId)
++		: t.memberExpression(t.identifier("Route"), t.identifier("id"));
++	if (t.isStringLiteral(routeIdFallback)) {
++		routeIdFallback.extra = { raw: JSON.stringify(routeIdFallback.value), rawValue: routeIdFallback.value };
++	}
++	return [buildHmr({ routeIdFallback })];
+ }
+ //#endregion
+ export { createViteHmrStatement };

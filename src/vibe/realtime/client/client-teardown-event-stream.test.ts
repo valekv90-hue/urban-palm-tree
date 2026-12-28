@@ -1,0 +1,302 @@
+import { expect, it, jest, spyOn } from "bun:test";
+
+import {
+  recordBrowserHttpSettled,
+  recordBrowserHttpStart,
+} from "../../logger/browser-transport-evidence";
+import { OperationalOutcome } from "../../logger/operational-outcomes";
+import type { EndpointLogger } from "../../logger/types";
+import type { RealtimeCloseEvent, RealtimeMessageEvent, RealtimeSocket } from "./event-stream-socket";
+
+type AnyEvent = RealtimeMessageEvent & RealtimeCloseEvent;
+
+class FakeEventStreamSocket implements RealtimeSocket {
+  static readonly instances: FakeEventStreamSocket[] = [];
+  readyState = 0;
+  private readonly listeners = new Map<string, Set<(event: AnyEvent) => void>>();
+
+  constructor(readonly url: string) {
+    FakeEventStreamSocket.instances.push(this);
+  }
+
+  send(): void {
+    // no-op
+  }
+
+  close(): void {
+    this.readyState = 2;
+  }
+
+  addEventListener(type: "open" | "error", listener: () => void): void;
+  addEventListener(
+    type: "message",
+    listener: (event: RealtimeMessageEvent) => void,
+  ): void;
+  addEventListener(
+    type: "close",
+    listener: (event: RealtimeCloseEvent) => void,
+  ): void;
+  addEventListener(
+    type: "open" | "error" | "message" | "close",
+    listener: (event: AnyEvent) => void,
+  ): void {
+    const set = this.listeners.get(type) ?? new Set();
+    set.add(listener);
+    this.listeners.set(type, set);
+  }
+
+  open(): void {
+    this.readyState = 1;
+    for (const listener of this.listeners.get("open") ?? []) {
+      listener({ data: "", code: 0, reason: "", wasClean: true });
+    }
+  }
+
+  frame(data: string): void {
+    for (const listener of this.listeners.get("message") ?? []) {
+      listener({ data, code: 0, reason: "", wasClean: true });
+    }
+  }
+
+  drop(code: number, reason: string, wasClean = false): void {
+    this.readyState = 3;
+    for (const listener of this.listeners.get("close") ?? []) {
+      listener({ data: "", code, reason, wasClean });
+    }
+  }
+}
+
+class FailingWebSocket extends EventTarget {
+  static readonly CONNECTING = 0;
+  static readonly OPEN = 1;
+  static readonly CLOSING = 2;
+  static readonly CLOSED = 3;
+  readyState = 0;
+
+  constructor() {
+    super();
+    queueMicrotask(() => {
+      this.readyState = 3;
+      this.dispatchEvent(
+        Object.assign(new Event("close"), {
+          code: 1006,
+          reason: "",
+          wasClean: false,
+        }),
+      );
+    });
+  }
+
+  send(): void {
+    // no-op
+  }
+
+  close(): void {
+    this.readyState = 2;
+  }
+}
+
+it("classifies an open event-stream read-failed TypeError right before pagehide as WS_CLOSED_ON_UNLOAD", async () => {
+  const originalSocket = globalThis.WebSocket;
+  const fakeWindow = Object.assign(new EventTarget(), {
+    location: { protocol: "https:", host: "example.com" },
+  });
+  const fakeDocument = Object.assign(new EventTarget(), {
+    visibilityState: "visible",
+    cookie: "",
+  });
+  const onlineDescriptor = Object.getOwnPropertyDescriptor(navigator, "onLine");
+  const infos: string[] = [];
+  const errors: string[] = [];
+  const logger: EndpointLogger = {
+    isDebugEnabled: false,
+    debug: () => undefined,
+    info: (message) => {
+      infos.push(message);
+    },
+    warn: () => undefined,
+    vibe: () => undefined,
+    error: (message) => {
+      errors.push(message);
+    },
+  };
+  jest.useFakeTimers();
+  const baseDateNow = Date.now;
+  let offsetMs = 0;
+  const dateNowSpy = spyOn(Date, "now").mockImplementation(
+    () => baseDateNow() + offsetMs,
+  );
+  Object.defineProperty(globalThis, "window", {
+    configurable: true,
+    value: fakeWindow,
+  });
+  Object.defineProperty(globalThis, "document", {
+    configurable: true,
+    value: fakeDocument,
+  });
+  Object.defineProperty(globalThis, "WebSocket", {
+    configurable: true,
+    value: FailingWebSocket,
+  });
+  Object.defineProperty(navigator, "onLine", {
+    configurable: true,
+    value: true,
+  });
+  try {
+    const { registerEventStreamTransport, subscribeToChannel } =
+      await import("./client");
+    const unregister = registerEventStreamTransport(
+      (url) => new FakeEventStreamSocket(url),
+    );
+    subscribeToChannel<{ payload: { reply?: string } }>(
+      "thread",
+      "__event__",
+      () => undefined,
+      "en-US",
+      logger,
+    );
+    // Let the initial WS fail and switch to event-stream fallback.
+    for (let i = 0; i < 20 && FakeEventStreamSocket.instances.length === 0; i++) {
+      await Promise.resolve();
+      jest.advanceTimersByTime(2_000);
+    }
+    const stream = FakeEventStreamSocket.instances[0];
+    expect(stream).toBeDefined();
+    stream?.open();
+    stream?.frame(
+      JSON.stringify({
+        type: "subscribed",
+        channel: "thread",
+        cursor: 1,
+        complete: true,
+      }),
+    );
+    jest.advanceTimersByTime(20_000);
+    // Browser aborts the fetch stream with TypeError 9 ms before pagehide
+    // (prod VU0sKgSl7Ak0Lh7s / L8Y-HbrfLLMjhvfl on r1226b).
+    stream?.drop(1006, "event-stream-read-failed:TypeError", false);
+    offsetMs += 9;
+    fakeWindow.dispatchEvent(
+      Object.assign(new Event("pagehide"), { persisted: false }),
+    );
+    const unloads = (): number =>
+      infos.filter((info) => info === OperationalOutcome.WS_CLOSED_ON_UNLOAD)
+        .length;
+    expect(errors).toEqual([]);
+    expect(unloads()).toBe(1);
+
+    const reopen = async (): Promise<FakeEventStreamSocket | undefined> => {
+      const opened = FakeEventStreamSocket.instances.length;
+      fakeWindow.dispatchEvent(
+        Object.assign(new Event("pageshow"), { persisted: true }),
+      );
+      // A stream that never opened makes the client try a WebSocket first.
+      for (
+        let i = 0;
+        i < 20 && FakeEventStreamSocket.instances.length === opened;
+        i++
+      ) {
+        jest.advanceTimersByTime(1_000);
+        await Promise.resolve();
+      }
+      expect(FakeEventStreamSocket.instances.length).toBe(opened + 1);
+      return FakeEventStreamSocket.instances.at(-1);
+    };
+
+    // End that outage and leave with a healthy stream, so that the next cut
+    // starts an episode of its own.
+    const recovered = await reopen();
+    recovered?.open();
+    recovered?.frame(
+      JSON.stringify({
+        type: "subscribed",
+        channel: "thread",
+        cursor: 1,
+        complete: true,
+      }),
+    );
+    fakeWindow.dispatchEvent(
+      Object.assign(new Event("pagehide"), { persisted: true }),
+    );
+    expect(unloads()).toBe(1);
+
+    // The stream still opening is cut 2 ms before the page unloads.
+    (await reopen())?.drop(1006, "event-stream-network:TypeError", false);
+    offsetMs += 2;
+    fakeWindow.dispatchEvent(
+      Object.assign(new Event("pagehide"), { persisted: false }),
+    );
+    expect(errors).toEqual([]);
+    expect(unloads()).toBe(2);
+
+    // Firefox cuts the stream when the navigation starts: our first
+    // reconnect is already pending when pagehide follows.
+    const reopened = await reopen();
+    reopened?.open();
+    reopened?.frame(
+      JSON.stringify({
+        type: "subscribed",
+        channel: "thread",
+        cursor: 1,
+        complete: true,
+      }),
+    );
+    jest.advanceTimersByTime(20_000);
+    const beforeRetry = FakeEventStreamSocket.instances.length;
+    reopened?.drop(1006, "event-stream-read-failed:TypeError", false);
+    jest.advanceTimersByTime(600);
+    expect(FakeEventStreamSocket.instances.length).toBe(beforeRetry + 1);
+    fakeWindow.dispatchEvent(
+      Object.assign(new Event("pagehide"), { persisted: false }),
+    );
+    expect(errors).toEqual([]);
+    expect(unloads()).toBe(3);
+
+    // Chromium can end the body cleanly instead. A read of the page lost with
+    // it shows the navigation; the same end while HTTP works stays an error.
+    for (const readLost of [true, false]) {
+      const ended = await reopen();
+      ended?.open();
+      ended?.frame(
+        JSON.stringify({
+          type: "subscribed",
+          channel: "thread",
+          cursor: 1,
+          complete: true,
+        }),
+      );
+      const requestId = `read-${String(readLost)}`;
+      recordBrowserHttpStart(requestId, Date.now());
+      offsetMs += 268;
+      ended?.drop(1006, "event-stream-ended", false);
+      offsetMs += 2;
+      recordBrowserHttpSettled(requestId, Date.now(), !readLost);
+      fakeWindow.dispatchEvent(
+        Object.assign(new Event("pagehide"), { persisted: false }),
+      );
+      expect(unloads()).toBe(4);
+      expect(errors).toHaveLength(readLost ? 0 : 1);
+    }
+    unregister();
+  } finally {
+    dateNowSpy.mockRestore();
+    jest.useRealTimers();
+    Object.defineProperty(globalThis, "WebSocket", {
+      configurable: true,
+      value: originalSocket,
+    });
+    Object.defineProperty(globalThis, "window", {
+      configurable: true,
+      value: undefined,
+    });
+    Object.defineProperty(globalThis, "document", {
+      configurable: true,
+      value: undefined,
+    });
+    Object.defineProperty(
+      navigator,
+      "onLine",
+      onlineDescriptor ?? { configurable: true, value: undefined },
+    );
+  }
+});

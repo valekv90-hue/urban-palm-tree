@@ -1,0 +1,53 @@
+import type { translations as enTranslations } from "../en";
+
+export const translations: typeof enTranslations = {
+  loading: "Memuat",
+  firstRun: "Belum ada catatan",
+  filteredEmpty: "Tidak ada catatan yang cocok dengan filter ini",
+  failed: "Halaman ini gagal dimuat",
+  retry: "Coba lagi",
+  cached: "Menampilkan data yang tersimpan",
+  cachedAt: "Disimpan pada {{time}}",
+  stale: "Data dari sumber ini terlambat",
+  partial: "Data dari sumber ini belum lengkap",
+  asOf: "Data per {{time}}",
+  queueZero: "Tidak ada yang perlu ditangani",
+  scope: {
+    self: "Akun Anda",
+    company: "Perusahaan",
+    notSubmitted: "Belum dikirim",
+    result: "Hasil tindakan",
+    notLoaded: "Belum dimuat",
+    updateUnknown: "Waktu pembaruan tidak dicantumkan",
+    openDay: "Hari ini belum berakhir",
+    platform: "Seluruh platform",
+    range: "{{from}} sampai {{to}}",
+    interval: "{{from}} hingga sebelum {{to}}",
+    through: "Sampai dengan {{date}}",
+    snapshot: "Kondisi saat ini",
+    periodUnreported: "Periode tidak dicantumkan",
+    comparison: "Perbandingan: {{period}}",
+    sourceAsOf: "Data sumber per {{time}} UTC",
+    queryUpdated: "Kueri diperbarui pada {{time}} UTC",
+  },
+  evidence: {
+    unavailable: "Catatan ini tidak tersedia",
+    empty: "Tidak ada baris dalam pilihan ini",
+    page: "Baris {{from}} hingga {{to}} dari {{total}}",
+    previous: "Halaman sebelumnya",
+    next: "Halaman berikutnya",
+    account: "Akun {{id}}",
+    payerCount: "Pembayaran pertama: {{count}}",
+    signupCount: "Pendaftaran: {{count}}",
+    acquisitionAnswer:
+      "Pembayaran pertama: {{payers}}. Pendaftaran: {{signups}}.",
+    acquisitionCompared:
+      "Pembayaran pertama: {{payers}}, sebelumnya {{prior}}. Pendaftaran: {{signups}}.",
+    revenueCompared:
+      "Penerimaan bersih mencapai {{current}}, dibandingkan dengan {{prior}}.",
+    volumeImpact: "Dampak jumlah kunjungan",
+    rateImpact: "Dampak pendaftaran per kunjungan",
+    signupChange: "Perubahan jumlah pendaftaran",
+    sourceDetails: "Rincian sumber",
+  },
+};

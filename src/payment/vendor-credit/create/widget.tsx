@@ -1,0 +1,460 @@
+"use client";
+
+import { Button } from "next-vibe/ui/components/button";
+import { Div } from "next-vibe/ui/components/div";
+import { ChevronLeft } from "next-vibe/ui/components/icons/ChevronLeft";
+import { ResultBanner } from "next-vibe/ui/components/result-banner";
+import { Span } from "next-vibe/ui/components/span";
+import { withValue } from "next-vibe/unified-ui/_shared/field-helpers";
+import {
+  formatMoney,
+  formatQuantity,
+} from "next-vibe/unified-ui/_shared/format-money";
+import {
+  useWidgetDisabled,
+  useWidgetForm,
+  useWidgetIsInteractive,
+  useWidgetLocale,
+  useWidgetLogger,
+  useWidgetNavigation,
+  useWidgetTranslation,
+  useWidgetUser,
+  useWidgetValue,
+} from "next-vibe/unified-ui/_shared/use-widget-context";
+import { useEndpoint } from "next-vibe/unified-ui/hooks/use-endpoint";
+import { AdminFormMore } from "next-vibe/unified-ui/widgets/containers/admin-form/more";
+import {
+  AdminForm,
+  AdminFormSection,
+} from "next-vibe/unified-ui/widgets/containers/admin-form/widget";
+import { CurrencySelectFieldWidget } from "next-vibe/unified-ui/widgets/form-fields/currency-select-field/widget";
+import { DateFieldWidget } from "next-vibe/unified-ui/widgets/form-fields/date-field/widget";
+import { EntityPickerFieldWidget } from "next-vibe/unified-ui/widgets/form-fields/entity-picker-field/widget";
+import { DecimalInput } from "next-vibe/unified-ui/widgets/form-fields/number-field/decimal-input";
+import { TextFieldWidget } from "next-vibe/unified-ui/widgets/form-fields/text-field/widget";
+import { TextareaFieldWidget } from "next-vibe/unified-ui/widgets/form-fields/textarea-field/widget";
+import { SubmitButtonWidget } from "next-vibe/unified-ui/widgets/interactive/submit-button/widget";
+import { type JSX, useEffect, useMemo, useState } from "react";
+import { z } from "zod";
+
+import { AccountFieldWidget } from "@/chart-of-accounts/account/account-field";
+import {
+  CustomerPicker,
+  type PickedCustomer,
+} from "@/contacts/partner/customer-picker";
+import { DocumentDraftLines } from "@/finance/document-draft-lines";
+import { DocumentField } from "@/finance/document-form";
+import { DocumentVatPicker } from "@/finance/document-vat-picker";
+import {
+  newLineVatRate,
+  useDocumentVatRates,
+} from "@/finance/document-vat-rates";
+import billGetDefinition from "@/payment/bill/[billId]/get/definition";
+import { billDateToday } from "@/payment/bill/create/dates";
+import { BillStatus } from "@/payment/enum";
+
+import type definition from "./definition";
+
+type Line = NonNullable<
+  (typeof definition.POST)["types"]["RequestOutput"]["lines"]
+>[number];
+
+/** Gross of a line as the server settles it (net and VAT rounded to cents). */
+function lineGross(
+  quantity: number,
+  unitPrice: number,
+  taxRate: number,
+): number {
+  const net = Math.round(quantity * unitPrice * 100) / 100;
+  const vat = Math.round(net * taxRate * 100) / 100;
+  return Math.round((net + vat) * 100) / 100;
+}
+
+export function VendorCreditCreateWidget({
+  field,
+}: {
+  field: (typeof definition.POST)["fields"];
+}): JSX.Element {
+  const data = useWidgetValue<typeof definition.POST>();
+  const navigation = useWidgetNavigation();
+  const locale = useWidgetLocale();
+  const logger = useWidgetLogger();
+  const user = useWidgetUser();
+  const t = useWidgetTranslation<typeof definition.POST>();
+  const form = useWidgetForm<typeof definition.POST>();
+  const interactive = useWidgetIsInteractive();
+  const disabled = useWidgetDisabled();
+  const lines = form?.watch("lines") ?? [];
+  const companyId = form?.watch("companyId");
+  const issueDate = form?.watch("issueDate");
+  const supplierName = form?.watch("supplierName");
+  const supplierVatNumber = form?.watch("supplierVatNumber");
+  const vatRates = useDocumentVatRates(companyId, interactive && !disabled);
+  // Lines carry no id until saved: removing one starts their inputs afresh.
+  const [removals, setRemovals] = useState(0);
+  const billId = form?.watch("originalBillId") ?? "";
+  const currency = form?.watch("currency") ?? "EUR";
+
+  const billOptions = useMemo(
+    () => ({
+      read: {
+        urlPathParams: { billId },
+        queryOptions: { enabled: billId !== "" },
+      },
+    }),
+    [billId],
+  );
+  const billRead = useEndpoint(
+    billGetDefinition,
+    billOptions,
+    logger,
+    user,
+  ).read;
+  const bill = billRead?.data?.id === billId ? billRead.data : undefined;
+  const companyList = useMemo(
+    () => (companyId ? { companyId } : undefined),
+    [companyId],
+  );
+
+  useEffect(() => {
+    if (interactive && form && !data?.note && !issueDate) {
+      form.setValue("issueDate", billDateToday());
+    }
+  }, [data?.note, form, interactive, issueDate]);
+
+  const setLines = (next: Line[]): void => {
+    form?.setValue("lines", next, { shouldDirty: true });
+  };
+  const billQuantity = (billLineId: string): number =>
+    lines.find((line) => line.originalBillLineId === billLineId)?.quantity ?? 0;
+  const setBillQuantity = (billLineId: string, quantity: number): void => {
+    const rest = lines.filter((line) => line.originalBillLineId !== billLineId);
+    setLines(
+      quantity > 0
+        ? [...rest, { originalBillLineId: billLineId, quantity }]
+        : rest,
+    );
+  };
+  // Without a bill the form opens with one empty line, ready to type.
+  const emptyLine: Line = {
+    description: "",
+    quantity: 1,
+    unitPrice: 0,
+    taxRate: newLineVatRate(vatRates, []),
+  };
+  const entered = lines.filter((line) => !line.originalBillLineId);
+  const freeLines =
+    entered.length > 0 || billId !== "" || !interactive ? entered : [emptyLine];
+  const setFreeLines = (next: Line[]): void => {
+    setLines([...lines.filter((line) => line.originalBillLineId), ...next]);
+  };
+  const patchFree = (index: number, patch: Partial<Line>): void => {
+    setFreeLines(
+      freeLines.map((line, position) =>
+        position === index ? { ...line, ...patch } : line,
+      ),
+    );
+  };
+
+  const back = navigation.canGoBack ? (
+    <Button
+      type="button"
+      variant="ghost"
+      size="sm"
+      onClick={() => navigation.pop()}
+      className="-ml-1 gap-1.5 self-start"
+    >
+      <ChevronLeft className="h-4 w-4" />
+      {t("create.widget.back")}
+    </Button>
+  ) : undefined;
+
+  const created = data?.note;
+  if (created) {
+    const openNote = (): void => {
+      void import("../[creditNoteId]/get/definition").then((def) =>
+        navigation.push(def.default.GET, {
+          urlPathParams: { creditNoteId: created.id },
+        }),
+      );
+    };
+    return (
+      <AdminForm
+        title={created.creditNoteNumber}
+        backButton={back}
+        primaryAction={
+          <Button type="button" onClick={openNote}>
+            {t("create.widget.openNote")}
+          </Button>
+        }
+      >
+        <ResultBanner
+          variant="success"
+          title={t("create.success.title")}
+          message={`${t("response.total")}: ${formatMoney(created.total, created.currency, locale)}. ${t("create.success.description")}`}
+        />
+      </AdminForm>
+    );
+  }
+
+  const noteCurrency = bill?.currency ?? currency;
+  const money = (amount: number): string =>
+    formatMoney(amount, noteCurrency, locale);
+  const billGross = (bill?.lines ?? []).reduce(
+    (sum, line) =>
+      sum + lineGross(billQuantity(line.id), line.unitPrice, line.taxRate),
+    0,
+  );
+  const total = freeLines.reduce(
+    (sum, line) =>
+      sum + lineGross(line.quantity, line.unitPrice ?? 0, line.taxRate ?? 0),
+    billGross,
+  );
+  const billCreditable =
+    !bill ||
+    bill.status === BillStatus.APPROVED ||
+    bill.status === BillStatus.PAID;
+  const supplierMissing =
+    form.formState.isSubmitted && billId === "" && !supplierName;
+  const pickSupplier = (choice: PickedCustomer): void => {
+    form?.setValue("vendorId", choice.id, { shouldDirty: true });
+    form?.setValue("supplierName", choice.name, { shouldDirty: true });
+    form?.setValue("supplierVatNumber", undefined);
+  };
+  const lineErrors = form?.formState.errors.lines;
+  const showsError = (
+    index: number,
+    key: "description" | "quantity" | "unitPrice" | "taxRate",
+  ): boolean => {
+    const line = freeLines[index];
+    return Boolean(line && lineErrors?.[lines.indexOf(line)]?.[key]);
+  };
+
+  return (
+    <AdminForm
+      title={t("create.title")}
+      description={t("create.description")}
+      backButton={back}
+      primaryAction={
+        <SubmitButtonWidget<typeof definition.POST>
+          field={{ text: "create.widget.submit" }}
+        />
+      }
+    >
+      <AdminFormSection title={t("get.widget.document")} columns={2}>
+        <EntityPickerFieldWidget
+          fieldName="companyId"
+          field={field.children.companyId}
+        />
+        <EntityPickerFieldWidget
+          fieldName="originalBillId"
+          field={field.children.originalBillId}
+          listData={companyList}
+          showPrefilled
+          selectedLabel={
+            bill
+              ? [bill.billNumber, bill.supplierName].filter(Boolean).join(", ")
+              : undefined
+          }
+        />
+        {billId === "" &&
+          (interactive ? (
+            <DocumentField
+              label={t("fields.vendorId.label")}
+              error={supplierMissing ? t("errors.supplierRequired") : undefined}
+            >
+              <CustomerPicker
+                partnerRole="supplier"
+                companyId={companyId}
+                selected={
+                  supplierName
+                    ? { name: supplierName, email: supplierVatNumber ?? null }
+                    : undefined
+                }
+                disabled={disabled}
+                invalid={supplierMissing}
+                onSelect={pickSupplier}
+              />
+            </DocumentField>
+          ) : (
+            <TextFieldWidget
+              fieldName="supplierName"
+              field={withValue(field.children.supplierName, undefined, null)}
+            />
+          ))}
+        <TextFieldWidget
+          fieldName="creditNoteNumber"
+          field={withValue(field.children.creditNoteNumber, undefined, null)}
+        />
+        <DateFieldWidget
+          fieldName="issueDate"
+          utcCalendarDay
+          field={withValue(field.children.issueDate, undefined, null)}
+        />
+      </AdminFormSection>
+
+      {bill && !billCreditable ? (
+        <ResultBanner variant="warning" title={t("errors.billNotCreditable")} />
+      ) : null}
+      {bill ? (
+        <AdminFormSection title={t("create.widget.billLines")}>
+          <Span className="text-sm text-muted-foreground">
+            {t("create.widget.emptyLinesHint")}
+          </Span>
+          {bill.lines.map((billLine) => {
+            const credit = billQuantity(billLine.id);
+            const tooMany = credit > billLine.quantity;
+            return (
+              <Div
+                key={billLine.id}
+                className="grid grid-cols-2 items-center gap-3 border-b pb-3 last:border-b-0 last:pb-0 @2xl:grid-cols-[minmax(0,3fr)_minmax(0,1.6fr)_minmax(0,1fr)]"
+              >
+                <Div className="col-span-2 flex min-w-0 flex-col @2xl:col-span-1">
+                  <Span className="[overflow-wrap:anywhere]">
+                    {billLine.description}
+                  </Span>
+                  <Span className="text-sm tabular-nums text-muted-foreground">
+                    {`${formatQuantity(billLine.quantity, locale)} × ${money(billLine.unitPrice)}`}
+                  </Span>
+                </Div>
+                <Div className="flex min-w-0 items-center gap-2">
+                  <Span className="shrink-0 text-sm text-muted-foreground">
+                    {t("create.widget.creditQuantity")}
+                  </Span>
+                  <DecimalInput
+                    presentation="quantity"
+                    aria-label={`${t("create.widget.creditQuantity")}: ${billLine.description}`}
+                    aria-invalid={tooMany}
+                    disabled={disabled}
+                    locale={locale}
+                    value={credit || undefined}
+                    onChange={(quantity) =>
+                      setBillQuantity(billLine.id, quantity)
+                    }
+                    onClear={() => setBillQuantity(billLine.id, 0)}
+                  />
+                </Div>
+                <Span className="text-right font-medium tabular-nums">
+                  {credit > 0
+                    ? money(
+                        lineGross(credit, billLine.unitPrice, billLine.taxRate),
+                      )
+                    : ""}
+                </Span>
+                {tooMany ? (
+                  <Span className="col-span-2 text-sm text-destructive @2xl:col-span-3">
+                    {t("errors.lineLimit")}
+                  </Span>
+                ) : null}
+              </Div>
+            );
+          })}
+        </AdminFormSection>
+      ) : null}
+
+      <AdminFormSection
+        title={t(bill ? "create.widget.free" : "fields.lines.label")}
+      >
+        <DocumentDraftLines
+          locale={locale}
+          disabled={disabled}
+          maxLines={200 - (lines.length - entered.length)}
+          framed={false}
+          labels={{
+            title: "",
+            description: t("fields.description.label"),
+            descriptionPlaceholder: t("fields.description.placeholder"),
+            quantity: t("fields.quantity.label"),
+            unitPrice: t("fields.unitPrice.label"),
+            taxRate: t("fields.taxRate.label"),
+            total: t("response.total"),
+            add: t("create.widget.addLine"),
+            remove: t("create.widget.removeLine"),
+            empty: "",
+            invalid: t("errors.invalidLine"),
+          }}
+          rows={freeLines.map((line, index) => {
+            const gross = lineGross(
+              line.quantity,
+              line.unitPrice ?? 0,
+              line.taxRate ?? 0,
+            );
+            const taxControl = (
+              <DocumentVatPicker
+                rates={vatRates}
+                value={line.taxRate ?? 0}
+                label={t("fields.taxRate.label")}
+                manualLabel={t("create.widget.otherRate")}
+                disabled={disabled}
+                invalid={showsError(index, "taxRate")}
+                onChange={(taxRate) => patchFree(index, { taxRate })}
+              />
+            );
+            return {
+              id: `${removals}-${index}`,
+              description: line.description ?? "",
+              quantity: line.quantity,
+              unitPrice: line.unitPrice ?? 0,
+              taxRate: line.taxRate ?? 0,
+              taxControl,
+              formattedTotal: Number.isFinite(gross) ? money(gross) : "",
+              errors: {
+                description: showsError(index, "description"),
+                quantity: showsError(index, "quantity"),
+                unitPrice: showsError(index, "unitPrice"),
+                taxRate: showsError(index, "taxRate"),
+              },
+            };
+          })}
+          onDescription={(index, description) =>
+            patchFree(index, { description })
+          }
+          onNumber={(index, key, value) => patchFree(index, { [key]: value })}
+          onAdd={() =>
+            setFreeLines([
+              ...freeLines,
+              { ...emptyLine, taxRate: newLineVatRate(vatRates, freeLines) },
+            ])
+          }
+          onRemove={(index) => {
+            setRemovals(removals + 1);
+            setFreeLines(freeLines.toSpliced(index, 1));
+          }}
+        />
+        {freeLines.length > 0 || !interactive ? (
+          <AccountFieldWidget
+            fieldName="accountId"
+            field={{ ...field.children.accountId, schema: z.uuid() }}
+            prefer={["EXPENSE"]}
+          />
+        ) : null}
+        {total > 0 ? (
+          <Div className="flex items-baseline justify-end gap-3 border-t pt-3">
+            <Span className="text-sm text-muted-foreground">
+              {t("response.total")}
+            </Span>
+            <Span className="text-lg font-semibold tabular-nums">
+              {money(total)}
+            </Span>
+          </Div>
+        ) : null}
+      </AdminFormSection>
+      <TextareaFieldWidget
+        fieldName="reason"
+        field={withValue(field.children.reason, undefined, null)}
+      />
+      {billId === "" ? (
+        <AdminFormMore title={t("create.widget.more")}>
+          <CurrencySelectFieldWidget
+            fieldName="currency"
+            field={withValue(field.children.currency, undefined, null)}
+          />
+          <TextFieldWidget
+            fieldName="supplierVatNumber"
+            field={withValue(field.children.supplierVatNumber, undefined, null)}
+          />
+        </AdminFormMore>
+      ) : null}
+    </AdminForm>
+  );
+}

@@ -1,0 +1,99 @@
+# Dependencies
+node_modules
+**/node_modules
+# Exclude workspace package node_modules to avoid circular symlinks
+src/app/api/*/system/*/node_modules
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+
+# Testing
+coverage
+*.test.ts
+*.test.tsx
+*.spec.ts
+*.spec.tsx
+__tests__
+.vitest
+
+# Next.js
+.next
+out
+dist
+.dist
+build
+
+# But keep workspace package builds
+!src/app/api/*/system/**/.dist
+
+# Production
+*.log
+logs
+
+# Misc
+.DS_Store
+*.pem
+
+# Debug
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+
+# Local env files
+.env
+.env.*
+!.env.example
+AGENTS.local.md
+CLAUDE.local.md
+.aws
+.ssh
+.agents
+.codex
+ha/ha.local.env
+ha/failover/ha.env.*.local
+ha/edge-dns/zone.records.local
+scripts/ha-fleet.local.conf
+scratchpad
+.tmp
+
+# Vercel
+.vercel
+
+# TypeScript
+*.tsbuildinfo
+tsconfig.tsbuildinfo
+
+# Git
+.git
+.gitignore
+.gitattributes
+
+# Docker
+Dockerfile
+docker-compose*.yml
+.dockerignore
+
+# IDE
+.vscode
+.idea
+*.swp
+*.swo
+*~
+ 
+# CI/CD
+.github
+.gitlab-ci.yml
+
+# Temp files
+tmp
+temp
+*.tmp
+.next-prod
+.next
+.dist
+.dist-tanstack
+.tanstack
+./memory
+
+# run_code wheels: the image bakes its own (stage run-code-packages)
+.pyodide-packages

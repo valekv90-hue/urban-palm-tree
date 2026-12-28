@@ -1,0 +1,208 @@
+/**
+ * Purchase Order List Repository
+ * Lists purchase orders for a company (or all user's companies) with optional status filter
+ */
+
+import "server-only";
+
+import {
+  and,
+  count,
+  desc,
+  eq,
+  ilike,
+  inArray,
+  lt,
+  notInArray,
+  or,
+} from "drizzle-orm";
+import type { CountryLanguage } from "next-vibe/core/i18n/core/config";
+import { defaultLocale } from "next-vibe/core/i18n/core/config";
+import type { ResponseType } from "next-vibe/core/route/response.schema";
+import {
+  ErrorResponseTypes,
+  fail,
+  success,
+} from "next-vibe/core/route/response.schema";
+import { parseError } from "next-vibe/core/utils/parse-error";
+import { db } from "next-vibe/database";
+import type { EndpointLogger } from "next-vibe/logger/types";
+
+import { companies, companyMembers } from "@/companies/db";
+import { CompanyMemberRole } from "@/companies/enum";
+import { CompanyAuthRepository } from "@/companies/repository";
+import { contactPartners } from "@/contacts/db";
+
+import { purchaseOrders } from "../../db";
+import { PurchaseOrderStatus } from "../../enum";
+import { scopedTranslation } from "../../i18n";
+import type {
+  OrderListRequestOutput,
+  OrderListResponseOutput,
+} from "./definition";
+
+export class OrderListRepository {
+  static async listOrders(
+    userId: string,
+    data: OrderListRequestOutput,
+    logger: EndpointLogger,
+    locale: CountryLanguage = defaultLocale,
+  ): Promise<ResponseType<OrderListResponseOutput>> {
+    const { t } = scopedTranslation.scopedT(locale);
+
+    try {
+      let companyIds: string[];
+
+      if (data.companyId) {
+        // Single company — verify membership
+        const authResult = await CompanyAuthRepository.requireMember(
+          userId,
+          data.companyId,
+          CompanyMemberRole.VIEWER,
+          logger,
+          locale,
+        );
+        if (!authResult.success) {
+          return fail({
+            message: t("orderList.get.errors.forbidden.title"),
+            errorType: ErrorResponseTypes.FORBIDDEN,
+          });
+        }
+        companyIds = [data.companyId];
+      } else {
+        // All companies the user is a member of
+        const memberRows = await db
+          .select({ companyId: companyMembers.companyId })
+          .from(companyMembers)
+          .innerJoin(companies, eq(companies.id, companyMembers.companyId))
+          .where(
+            and(
+              eq(companyMembers.userId, userId),
+              eq(companyMembers.isActive, true),
+              // Deactivated companies stay out of "all my companies" lists.
+              eq(companies.isActive, true),
+            ),
+          );
+
+        companyIds = memberRows.map((r) => r.companyId);
+        if (companyIds.length === 0) {
+          return success({
+            selectedCompanyId: null,
+            totals: [],
+            statusCounts: {},
+            result: [],
+          });
+        }
+      }
+
+      const conditions = [inArray(purchaseOrders.companyId, companyIds)];
+      if (data.vendorId) {
+        conditions.push(eq(purchaseOrders.vendorId, data.vendorId));
+      }
+      if (data.overdue) {
+        const today = new Date();
+        today.setUTCHours(0, 0, 0, 0);
+        conditions.push(
+          lt(purchaseOrders.expectedDeliveryDate, today),
+          notInArray(purchaseOrders.status, [
+            PurchaseOrderStatus.RECEIVED,
+            PurchaseOrderStatus.BILLED,
+            PurchaseOrderStatus.CANCELLED,
+          ]),
+        );
+      }
+      const search = data.search?.trim();
+      if (search) {
+        const pattern = `%${search.replaceAll(/[\\%_]/g, "\\$&")}%`;
+        const match = or(
+          ilike(purchaseOrders.poNumber, pattern),
+          ilike(contactPartners.name, pattern),
+        );
+        if (match) {
+          conditions.push(match);
+        }
+      }
+
+      // Kanban columns count every status under the other filters.
+      const countRows = await db
+        .select({ status: purchaseOrders.status, count: count() })
+        .from(purchaseOrders)
+        .leftJoin(
+          contactPartners,
+          eq(purchaseOrders.vendorId, contactPartners.id),
+        )
+        .where(and(...conditions))
+        .groupBy(purchaseOrders.status);
+      if (data.status) {
+        conditions.push(eq(purchaseOrders.status, data.status));
+      }
+
+      const rows = await db
+        .select({
+          id: purchaseOrders.id,
+          poNumber: purchaseOrders.poNumber,
+          vendorId: purchaseOrders.vendorId,
+          vendorName: contactPartners.name,
+          status: purchaseOrders.status,
+          currency: purchaseOrders.currency,
+          total: purchaseOrders.total,
+          expectedDeliveryDate: purchaseOrders.expectedDeliveryDate,
+          createdAt: purchaseOrders.createdAt,
+        })
+        .from(purchaseOrders)
+        .leftJoin(
+          contactPartners,
+          eq(purchaseOrders.vendorId, contactPartners.id),
+        )
+        .where(and(...conditions))
+        .orderBy(desc(purchaseOrders.createdAt));
+
+      // Cancelled orders commit no money: they stay out of the totals unless
+      // the user filters on that status.
+      const totals = new Map<string, number>();
+      for (const row of rows) {
+        if (
+          row.status === PurchaseOrderStatus.CANCELLED &&
+          data.status !== PurchaseOrderStatus.CANCELLED
+        ) {
+          continue;
+        }
+        // Whole ten-thousandths, like the numeric(14, 4) column.
+        totals.set(
+          row.currency,
+          (totals.get(row.currency) ?? 0) + Math.round(row.total * 10_000),
+        );
+      }
+
+      return success({
+        selectedCompanyId: data.companyId ?? null,
+        statusCounts: Object.fromEntries(
+          countRows.map((row) => [row.status, row.count]),
+        ),
+        totals: [...totals]
+          .toSorted(([a], [b]) => a.localeCompare(b))
+          .map(([currency, amount]) => ({
+            currency,
+            amount: (amount / 10_000).toFixed(4),
+          })),
+        result: rows.map((row) => ({
+          id: row.id,
+          poNumber: row.poNumber,
+          vendorId: row.vendorId,
+          vendorName: row.vendorName ?? "",
+          status: row.status,
+          currency: row.currency,
+          total: row.total,
+          expectedDeliveryDate: row.expectedDeliveryDate,
+          createdAt: row.createdAt,
+        })),
+      });
+    } catch (error) {
+      logger.error("Failed to list purchase orders", parseError(error));
+      return fail({
+        message: t("orderList.get.errors.server.title"),
+        errorType: ErrorResponseTypes.INTERNAL_ERROR,
+      });
+    }
+  }
+}

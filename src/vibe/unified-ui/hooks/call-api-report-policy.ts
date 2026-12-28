@@ -1,0 +1,317 @@
+import { ErrorResponseTypes } from "../../core/route/response.schema";
+import type { LifecycleCause } from "../../logger/page-lifecycle";
+
+/**
+ * Auth/permission denials a logged-out visitor gets by design (the client
+ * probes /me and role-gated endpoints on public pages). The server marks these
+ * `expected` and logs them at debug; mirror that so every anonymous page view
+ * doesn't become an error row. A logged-IN user getting one is a real auth
+ * drop and IS reported.
+ */
+const PUBLIC_EXPECTED_ERROR_KEYS: ReadonlySet<string> = new Set<string>([
+  ErrorResponseTypes.AUTH_ERROR.errorKey,
+  ErrorResponseTypes.UNAUTHORIZED.errorKey,
+  ErrorResponseTypes.FORBIDDEN.errorKey,
+]);
+
+/**
+ * Whether callApi's central failure report writes a client row for a failed
+ * call with this error key. Callers that would log the same failure again
+ * (submitForm) skip their row exactly when this is true, so a failure is
+ * reported once and none goes unreported.
+ */
+export function callApiReportsFailure(
+  errorKey: string,
+  isPublicUser: boolean,
+): boolean {
+  // Both prompts ask the caller to complete the next sign-in step.
+  if (
+    errorKey === ErrorResponseTypes.TWO_FACTOR_REQUIRED.errorKey ||
+    errorKey === ErrorResponseTypes.EMAIL_CONFIRMATION_REQUIRED.errorKey
+  ) {
+    return false;
+  }
+  return !(isPublicUser && PUBLIC_EXPECTED_ERROR_KEYS.has(errorKey));
+}
+
+/**
+ * Whether the server already wrote the warn row for a refusal callApi skipped
+ * (a logged-out caller's auth refusal). The route wrapper logs every answered
+ * 4xx at warn with the same requestId unless the refusal is marked expected;
+ * the expected public denials are exactly the role-gate ones, which carry
+ * `publicRoleDenial`. A wrong-password login is such a refusal: the server
+ * logs "Login failed: invalid credentials" (reason, pending signup state),
+ * stores the attempt in login_attempts and answers with the request id, so a
+ * client "Error in submitForm" row for it was a third copy with less detail
+ * (prod 2026-11-30: 11 occurrences in two rows).
+ */
+export function serverLoggedPublicRefusal(params: {
+  endpointPath?: string;
+  errorKey: string;
+  errorCode: number;
+  isPublicUser: boolean;
+  publicRoleDenial: boolean;
+  answeredWithRequestId: boolean;
+}): boolean {
+  return (
+    params.answeredWithRequestId &&
+    params.isPublicUser &&
+    !params.publicRoleDenial &&
+    ((params.errorCode >= 400 &&
+      params.errorCode < 500 &&
+      PUBLIC_EXPECTED_ERROR_KEYS.has(params.errorKey)) ||
+      // The login route records both 202 sign-in challenges (email confirmation
+      // and 2FA): a normal prompt at debug, delivery errors or cooldowns at warn
+      // (prod YXm0KF28Dj1REmdN: 202 two_factor_required logged "Error in submitForm").
+      (params.endpointPath === "user/public/login" &&
+        ((params.errorCode ===
+          ErrorResponseTypes.EMAIL_CONFIRMATION_REQUIRED.errorCode &&
+          params.errorKey ===
+            ErrorResponseTypes.EMAIL_CONFIRMATION_REQUIRED.errorKey) ||
+          (params.errorCode ===
+            ErrorResponseTypes.TWO_FACTOR_REQUIRED.errorCode &&
+            params.errorKey ===
+              ErrorResponseTypes.TWO_FACTOR_REQUIRED.errorKey))))
+  );
+}
+
+interface EmptyJsonResponseEvidence {
+  status: number | null;
+  phase: string | null;
+  hasThrown: boolean;
+  responseRequestId: string | null;
+  edgeRequestId: string | null;
+  edgeTimingNode: string | null;
+  malformedResponseShape?: {
+    bodyKind: string;
+    bodyFieldCount: number | null;
+    hasAppCors: boolean;
+    hasHaUpstream: boolean;
+    workerStartObserved: boolean | null;
+  };
+}
+
+/** An empty HTTP 200 without an app or edge receipt cannot confirm a write. */
+export function isUnattributedEmptyJsonResponse(
+  params: EmptyJsonResponseEvidence,
+): boolean {
+  return (
+    !params.hasThrown &&
+    params.status === 200 &&
+    params.phase === "response-body" &&
+    params.responseRequestId === null &&
+    params.edgeRequestId === null &&
+    params.edgeTimingNode === null &&
+    params.malformedResponseShape !== undefined &&
+    params.malformedResponseShape.bodyKind === "object" &&
+    params.malformedResponseShape.bodyFieldCount === 0 &&
+    !params.malformedResponseShape.hasAppCors &&
+    !params.malformedResponseShape.hasHaUpstream &&
+    params.malformedResponseShape.workerStartObserved !== true
+  );
+}
+
+/**
+ * An idempotent read (`GET` or a caller-marked read-only status poll like
+ * `signup-confirm`) that the page's own unload tore down: the browser lost
+ * the network mid-read, or cancelled the body itself, and the page lifecycle
+ * names the failure `teardown` (non-persisted pagehide right after it, with
+ * no return to the page in between; the windows live in
+ * `logger/page-lifecycle.ts`). Prod `3o-uGXOeL5Iwts0q` / `RLuIkiTysK3RUqY7`:
+ * hidden read aborts 5 ms and 1 ms before pagehide; `T5cqRuBWRGiv88t3`:
+ * Firefox cancelled a thread read for a navigation that answered 1,876 ms
+ * later. Offline drops, writes, and failures without that cause stay errors.
+ */
+export function isReadTornDownByPageUnload(params: {
+  isIdempotentRead: boolean;
+  isBrowserNetworkLoss: boolean;
+  abortedReadBody: boolean;
+  cause: LifecycleCause | null;
+}): boolean {
+  return (
+    params.isIdempotentRead &&
+    (params.isBrowserNetworkLoss || params.abortedReadBody) &&
+    params.cause?.reason === "teardown"
+  );
+}
+
+/**
+ * Hidden keepalive telemetry beacons (web vitals and engagement POSTs)
+ * are deferred until the tab returns visible + online
+ * whenever the browser suspends background networking (`eXKyDMbZgcowkIs_`).
+ * If the user closes that hidden tab (`pagehide`, `persisted: false`) without
+ * ever returning to it, no visible retry opportunity existed and no user action
+ * failed — count the outcome instead of logging an error. Offline failures,
+ * tabs that returned visible before unload, and non-telemetry writes stay errors.
+ */
+export function isHiddenTelemetryUnloadedWithoutReturn(params: {
+  isTelemetryBeacon: boolean;
+  isKeepaliveFetchLoss: boolean;
+  onlineAtFailure: boolean;
+  pageUnloaded: boolean;
+  sawVisibleBeforeUnload: boolean;
+}): boolean {
+  return (
+    params.isTelemetryBeacon &&
+    params.isKeepaliveFetchLoss &&
+    params.onlineAtFailure &&
+    params.pageUnloaded &&
+    !params.sawVisibleBeforeUnload
+  );
+}
+
+/**
+ * Captive Wi-Fi portals and transparent network proxies (e.g. `lighttpd/1.4.19`
+ * over `http/1.0`, prod `ja7BM0n7-PWgkDgT` / `mf-Y6PhorEuXnKou` /
+ * `Q2TUyzO5T8gPRtIR` / `H-F-18A9dUtYr5gf`) intercept `/api/...` calls and
+ * return `HTTP 200 text/html` without reaching unbottled.ai. Only match when
+ * every unbottled.ai edge, proxy, CORS, and app header is provably absent.
+ */
+export function isThirdPartyHtmlPortalResponse(params: {
+  status: number;
+  contentType: string | null;
+  responseType: Response["type"];
+  hasVibeCors: boolean;
+  haUpstreamObserved: boolean;
+  edgeRequestId: string | null;
+  edgeTimingNode: string | null;
+  proxyTimingStage: string | null;
+  responseRequestId: string | null;
+  via: string | null;
+  poweredBy: string | null;
+  servedBy: string | null;
+}): boolean {
+  return (
+    params.status >= 200 &&
+    params.status < 300 &&
+    params.responseType === "basic" &&
+    params.contentType !== null &&
+    /\b(?:text\/html|application\/xhtml\+xml)\b/i.test(params.contentType) &&
+    !params.hasVibeCors &&
+    !params.haUpstreamObserved &&
+    params.edgeRequestId === null &&
+    params.edgeTimingNode === null &&
+    params.proxyTimingStage === null &&
+    params.responseRequestId === null &&
+    params.poweredBy === null &&
+    params.servedBy === null &&
+    (params.via === null || !/\bcaddy\b/i.test(params.via))
+  );
+}
+
+/**
+ * A 429 that never passed our edge: every response through Caddy carries
+ * `server: Caddy` and the vibe-edge Server-Timing, every app answer a request
+ * id. Prod 2026-12-11 11:09 (Xfw15zYj, Mfjbich): one tab's API calls and
+ * footer badges all got an empty 429 from `server: envoy`, a rate-limiting
+ * proxy in the visitor's own network, with none of our markers.
+ */
+export function isForeignProxyRateLimitResponse(params: {
+  status: number;
+  server: string | null;
+  hasVibeCors: boolean;
+  haUpstreamObserved: boolean;
+  edgeRequestId: string | null;
+  edgeTimingNode: string | null;
+  proxyTimingStage: string | null;
+  responseRequestId: string | null;
+  via: string | null;
+}): boolean {
+  return (
+    params.status === 429 &&
+    params.server !== null &&
+    !/\bcaddy\b/i.test(params.server) &&
+    !params.hasVibeCors &&
+    !params.haUpstreamObserved &&
+    params.edgeRequestId === null &&
+    params.edgeTimingNode === null &&
+    params.proxyTimingStage === null &&
+    params.responseRequestId === null &&
+    (params.via === null || !/\bcaddy\b/i.test(params.via))
+  );
+}
+
+/**
+ * A 504 HTML timeout page that never reached our edge: no CORS, edge,
+ * app request id, upstream or powered-by headers and no Caddy hop (prod
+ * `kRmoC-zzJUoQoJTQ` web vitals, `Lumuw-Wzw_Xn60KS` help-tool read: Opera's
+ * built-in proxy / data saver answered after 30 s). Our edge always stamps
+ * its request id and timing, so a real edge 504 never matches.
+ */
+export function isForeignProxyGatewayTimeoutResponse(params: {
+  status: number;
+  contentType: string | null;
+  responseType: Response["type"];
+  hasVibeCors: boolean;
+  haUpstreamObserved: boolean;
+  edgeRequestId: string | null;
+  edgeTimingNode: string | null;
+  proxyTimingStage: string | null;
+  responseRequestId: string | null;
+  via: string | null;
+  poweredBy: string | null;
+  servedBy: string | null;
+}): boolean {
+  return (
+    params.status === 504 &&
+    params.responseType === "basic" &&
+    params.contentType !== null &&
+    /\b(?:text\/html|application\/xhtml\+xml)\b/i.test(params.contentType) &&
+    !params.hasVibeCors &&
+    !params.haUpstreamObserved &&
+    params.edgeRequestId === null &&
+    params.edgeTimingNode === null &&
+    params.proxyTimingStage === null &&
+    params.responseRequestId === null &&
+    params.poweredBy === null &&
+    params.servedBy === null &&
+    (params.via === null || !/\bcaddy\b/i.test(params.via))
+  );
+}
+
+/**
+ * Such a foreign 504 on a hidden `analytics/web-vitals` beacon: the web-vitals
+ * reporter keeps the batch and flushes it again on the next send. Reads are
+ * read again (lost-read-report.ts); every other endpoint stays an error.
+ */
+export function isForeignProxyGatewayTimeoutWebVitalsResponse(
+  params: Parameters<typeof isForeignProxyGatewayTimeoutResponse>[0] & {
+    endpointPath: string;
+    method: string;
+  },
+): boolean {
+  return (
+    params.endpointPath === "analytics/web-vitals" &&
+    params.method === "POST" &&
+    isForeignProxyGatewayTimeoutResponse(params)
+  );
+}
+
+const EXTENSION_FRAME =
+  /^at (?:.*\()?(?:chrome|moz|safari-web)-extension:\/\/([A-Za-z0-9_-]+)\//;
+const NETWORK_FETCH_FAILURE =
+  /^(?:TypeError: )?(?:Failed to fetch|Load failed|NetworkError when attempting to fetch resource\.?)$/;
+
+/**
+ * The browser extension whose own fetch failed in place of ours: a VPN/proxy
+ * extension (Urban VPN Proxy) replaces `window.fetch` and sends the request
+ * itself, so the network error is thrown from its frames above ours (prod
+ * oJ0W725RXJW9vOIk + 3e4e9qnqGcdAcT_q 12-18: top frames
+ * chrome-extension://eppioc.../libs/requests.js, retry failed in 5 ms with
+ * nothing on the wire, no edge saw either request). Null when the topmost
+ * frame is the page's own code or the browser's native fetch.
+ */
+export function extensionFetchWrapperFailure(
+  message: string,
+  stack: string | null | undefined,
+): { extensionId: string } | null {
+  if (!NETWORK_FETCH_FAILURE.test(message.trim()) || !stack) {
+    return null;
+  }
+  const top = stack
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .find((line) => line.startsWith("at "));
+  const extensionId = top ? EXTENSION_FRAME.exec(top)?.[1] : undefined;
+  return extensionId === undefined ? null : { extensionId };
+}

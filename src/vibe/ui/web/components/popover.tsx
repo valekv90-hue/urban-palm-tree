@@ -1,0 +1,402 @@
+"use client";
+
+import * as PopoverPrimitive from "@radix-ui/react-popover";
+import * as React from "react";
+
+import { cn } from "../../../unified-ui/_shared/cn";
+import { FormBoundaryReset } from "../../../unified-ui/_shared/form-nesting";
+import { useTouchDismiss } from "../hooks/use-touch-dismiss";
+import type { StyleType } from "../utils/style-type";
+
+// Cross-platform types
+export interface PopoverRootProps {
+  open?: boolean;
+  onOpenChange?: (open: boolean) => void;
+  children?: React.ReactNode;
+  defaultOpen?: boolean;
+  modal?: boolean;
+  /**
+   * A small read-only info box (token counts, prices). The popover owns its
+   * open state: a mouse opens it on hover, a tap or Enter toggles it, and it
+   * closes on an outside tap, on scroll and on Escape.
+   */
+  hint?: boolean;
+  /** Hover delays in ms, with `hint` only. */
+  openDelay?: number;
+  closeDelay?: number;
+}
+
+export interface PopoverTriggerProps {
+  asChild?: boolean;
+  children?: React.ReactNode;
+}
+
+export interface PopoverAnchorProps {
+  asChild?: boolean;
+  children?: React.ReactNode;
+}
+
+export interface PopoverPortalProps {
+  children?: React.ReactNode;
+  forceMount?: true;
+  container?: HTMLElement | null;
+}
+
+export type PopoverContentProps = {
+  children?: React.ReactNode;
+  align?: "start" | "center" | "end";
+  sideOffset?: number;
+  alignOffset?: number;
+  side?: "top" | "right" | "bottom" | "left";
+  avoidCollisions?: boolean;
+  collisionPadding?:
+    | number
+    | Partial<Record<"top" | "right" | "bottom" | "left", number>>;
+  collisionBoundary?: Element | null | Array<Element | null>;
+  onOpenAutoFocus?: (event: Event) => void;
+  onCloseAutoFocus?: (event: Event) => void;
+  onEscapeKeyDown?: (event: KeyboardEvent) => void;
+  onPointerDownOutside?: (event: Event) => void;
+  onInteractOutside?: (event: Event) => void;
+  forceMount?: true;
+  id?: string;
+  container?: HTMLElement | null;
+  noPortal?: boolean;
+} & StyleType;
+
+export type PopoverCloseProps = {
+  children?: React.ReactNode;
+  asChild?: boolean;
+} & StyleType;
+
+interface PopoverHintContextValue {
+  open: boolean;
+  triggerId: string;
+  triggerRef: React.RefObject<HTMLButtonElement | null>;
+  /** Hover must not move the keyboard focus, a tap or key press may. */
+  openedByHoverRef: React.RefObject<boolean>;
+  onHover: (event: React.PointerEvent, hovering: boolean) => void;
+  dismiss: () => void;
+}
+
+const PopoverHintContext = React.createContext<PopoverHintContextValue | null>(
+  null,
+);
+
+function HintPopover({
+  children,
+  defaultOpen = false,
+  openDelay = 0,
+  closeDelay = 0,
+}: PopoverRootProps): React.JSX.Element {
+  const [open, setOpen] = React.useState(defaultOpen);
+  const triggerId = React.useId();
+  const triggerRef = React.useRef<HTMLButtonElement | null>(null);
+  const openedByHoverRef = React.useRef(false);
+  const timerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const cancelTimer = React.useCallback((): void => {
+    if (timerRef.current !== null) {
+      clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
+  }, []);
+  React.useEffect(() => cancelTimer, [cancelTimer]);
+
+  const handleOpenChange = React.useCallback(
+    (next: boolean): void => {
+      cancelTimer();
+      openedByHoverRef.current = false;
+      setOpen(next);
+    },
+    [cancelTimer],
+  );
+
+  const onHover = React.useCallback(
+    (event: React.PointerEvent, hovering: boolean): void => {
+      // A tap also reports enter and leave; it is handled as a click.
+      if (event.pointerType === "touch") {
+        return;
+      }
+      cancelTimer();
+      const apply = (): void => {
+        if (hovering) {
+          openedByHoverRef.current = true;
+        }
+        setOpen(hovering);
+      };
+      const delay = hovering ? openDelay : closeDelay;
+      if (delay === 0) {
+        apply();
+      } else {
+        timerRef.current = setTimeout(apply, delay);
+      }
+    },
+    [cancelTimer, openDelay, closeDelay],
+  );
+
+  const hint = React.useMemo(
+    (): PopoverHintContextValue => ({
+      open,
+      triggerId,
+      triggerRef,
+      openedByHoverRef,
+      onHover,
+      dismiss: () => handleOpenChange(false),
+    }),
+    [open, triggerId, onHover, handleOpenChange],
+  );
+
+  return (
+    <PopoverHintContext.Provider value={hint}>
+      <PopoverPrimitive.Root open={open} onOpenChange={handleOpenChange}>
+        {children}
+      </PopoverPrimitive.Root>
+    </PopoverHintContext.Provider>
+  );
+}
+
+export function Popover({
+  children,
+  hint,
+  openDelay,
+  closeDelay,
+  ...props
+}: PopoverRootProps): React.JSX.Element {
+  if (hint) {
+    return (
+      <HintPopover
+        defaultOpen={props.defaultOpen}
+        openDelay={openDelay}
+        closeDelay={closeDelay}
+      >
+        {children}
+      </HintPopover>
+    );
+  }
+  return (
+    // A popover inside a hint box is its own popover, not part of the hint.
+    <PopoverHintContext.Provider value={null}>
+      <PopoverPrimitive.Root {...props}>{children}</PopoverPrimitive.Root>
+    </PopoverHintContext.Provider>
+  );
+}
+Popover.displayName = PopoverPrimitive.Root.displayName;
+
+export function PopoverTrigger({
+  children,
+  asChild,
+  ...props
+}: PopoverTriggerProps): React.JSX.Element {
+  const hint = React.useContext(PopoverHintContext);
+  if (hint) {
+    const { triggerRef, triggerId, onHover } = hint;
+    return (
+      <PopoverPrimitive.Trigger
+        asChild={asChild}
+        {...props}
+        ref={triggerRef}
+        id={triggerId}
+        role="button"
+        tabIndex={0}
+        onPointerEnter={(event) => {
+          onHover(event, true);
+        }}
+        onPointerLeave={(event) => {
+          onHover(event, false);
+        }}
+        onMouseDown={(event) => {
+          // Keep the composer focused, or the phone keyboard closes.
+          if (isTextEntryFocused()) {
+            event.preventDefault();
+          }
+        }}
+        onKeyDown={(event) => {
+          // Inline text triggers have no native key activation.
+          if (
+            event.currentTarget.tagName !== "BUTTON" &&
+            (event.key === "Enter" || event.key === " ")
+          ) {
+            event.preventDefault();
+            event.currentTarget.click();
+          }
+        }}
+      >
+        {children}
+      </PopoverPrimitive.Trigger>
+    );
+  }
+  return (
+    <PopoverPrimitive.Trigger asChild={asChild} {...props}>
+      {children}
+    </PopoverPrimitive.Trigger>
+  );
+}
+PopoverTrigger.displayName = PopoverPrimitive.Trigger.displayName;
+
+export function PopoverAnchor({
+  children,
+  asChild,
+  ...props
+}: PopoverAnchorProps): React.JSX.Element {
+  return (
+    <PopoverPrimitive.Anchor asChild={asChild} {...props}>
+      {children}
+    </PopoverPrimitive.Anchor>
+  );
+}
+PopoverAnchor.displayName = PopoverPrimitive.Anchor.displayName;
+
+export function PopoverPortal({
+  children,
+  forceMount,
+  container,
+}: PopoverPortalProps): React.JSX.Element {
+  return (
+    <PopoverPrimitive.Portal forceMount={forceMount} container={container}>
+      <FormBoundaryReset>{children}</FormBoundaryReset>
+    </PopoverPrimitive.Portal>
+  );
+}
+PopoverPortal.displayName = PopoverPrimitive.Portal.displayName;
+
+/** Typing in the composer must not end because an info box opened. */
+function isTextEntryFocused(): boolean {
+  const active = document.activeElement;
+  return (
+    active instanceof HTMLElement &&
+    (active.isContentEditable || active.matches("input, textarea, select"))
+  );
+}
+
+function HintPopoverContent({
+  hint,
+  className,
+  children,
+  ...props
+}: React.ComponentPropsWithoutRef<typeof PopoverPrimitive.Content> & {
+  hint: PopoverHintContextValue;
+}): React.JSX.Element {
+  const contentRef = React.useRef<HTMLDivElement | null>(null);
+  const tookFocusRef = React.useRef(false);
+  const { triggerRef } = hint;
+  useTouchDismiss({
+    open: hint.open,
+    triggerRef,
+    contentRef,
+    onDismiss: hint.dismiss,
+  });
+  return (
+    <PopoverPrimitive.Content
+      {...props}
+      ref={contentRef}
+      aria-labelledby={hint.triggerId}
+      className={cn(className, "max-w-[calc(100vw-1rem)]")}
+      onPointerEnter={(event) => {
+        hint.onHover(event, true);
+      }}
+      onPointerLeave={(event) => {
+        hint.onHover(event, false);
+      }}
+      onOpenAutoFocus={(event) => {
+        tookFocusRef.current =
+          !hint.openedByHoverRef.current && !isTextEntryFocused();
+        if (!tookFocusRef.current) {
+          event.preventDefault();
+        }
+      }}
+      onCloseAutoFocus={(event) => {
+        event.preventDefault();
+        // Only hand back focus the box took, and never scroll to do it.
+        if (tookFocusRef.current && document.activeElement === document.body) {
+          triggerRef.current?.focus({ preventScroll: true });
+        }
+      }}
+    >
+      {children}
+    </PopoverPrimitive.Content>
+  );
+}
+
+export function PopoverContent({
+  className,
+  style,
+  align = "center",
+  sideOffset = 4,
+  alignOffset,
+  side,
+  avoidCollisions,
+  collisionPadding,
+  collisionBoundary,
+  onOpenAutoFocus,
+  onCloseAutoFocus,
+  onEscapeKeyDown,
+  onPointerDownOutside,
+  onInteractOutside,
+  forceMount,
+  id,
+  container,
+  noPortal,
+  children,
+}: PopoverContentProps): React.JSX.Element {
+  const hint = React.useContext(PopoverHintContext);
+  const contentProps = {
+    align,
+    sideOffset,
+    alignOffset,
+    side,
+    avoidCollisions,
+    collisionPadding: collisionPadding ?? (hint ? 8 : undefined),
+    collisionBoundary,
+    onEscapeKeyDown,
+    onPointerDownOutside,
+    onInteractOutside,
+    forceMount,
+    ...(id !== undefined ? { id } : {}),
+    className: cn(
+      "z-[500] w-72 rounded-md border bg-popover p-4 text-popover-foreground shadow-md outline-none data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0 data-[state=closed]:zoom-out-95 data-[state=open]:zoom-in-95 data-[side=bottom]:slide-in-from-top-2 data-[side=left]:slide-in-from-right-2 data-[side=right]:slide-in-from-left-2 data-[side=top]:slide-in-from-bottom-2",
+      className,
+    ),
+    style,
+  };
+  const content = hint ? (
+    <HintPopoverContent hint={hint} {...contentProps}>
+      {children}
+    </HintPopoverContent>
+  ) : (
+    <PopoverPrimitive.Content
+      {...contentProps}
+      onOpenAutoFocus={onOpenAutoFocus}
+      onCloseAutoFocus={onCloseAutoFocus}
+    >
+      {children}
+    </PopoverPrimitive.Content>
+  );
+  if (noPortal) {
+    return content;
+  }
+  return (
+    <PopoverPrimitive.Portal container={container}>
+      <FormBoundaryReset>{content}</FormBoundaryReset>
+    </PopoverPrimitive.Portal>
+  );
+}
+PopoverContent.displayName = PopoverPrimitive.Content.displayName;
+
+export function PopoverClose({
+  children,
+  className,
+  style,
+  asChild,
+}: PopoverCloseProps): React.JSX.Element {
+  return (
+    <PopoverPrimitive.Close
+      asChild={asChild}
+      className={className}
+      style={style}
+    >
+      {children}
+    </PopoverPrimitive.Close>
+  );
+}
+PopoverClose.displayName = PopoverPrimitive.Close.displayName;

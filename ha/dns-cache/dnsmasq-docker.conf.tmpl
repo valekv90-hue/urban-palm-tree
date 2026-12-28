@@ -1,0 +1,40 @@
+# Caching DNS forwarder for the app containers (install: ha/README.md,
+# "Container DNS cache"). Docker's embedded resolver (127.0.0.11) forwards a
+# container's lookups to the servers in the service's `dns:` list. Pointed at
+# the public resolvers directly, every lookup is one UDP round trip and one
+# lost reply costs Docker's per-server timeout before it tries the next
+# server (error group dftHo6oy8mUn9W3D). This forwarder answers repeats from
+# its cache and asks all upstreams at once (`all-servers`), so a single lost
+# reply never delays a lookup.
+#
+# @@APP_DNS_GATEWAY@@ = gateway of the app's Docker network
+# (`docker network inspect <project>_app-network`). Only that address is
+# bound: never a public interface, so this is no open resolver.
+port=53
+listen-address=@@APP_DNS_GATEWAY@@
+# Static bind on the Docker bridge gateway: bind-dynamic tears down and
+# recreates its listening sockets on netlink churn / ENOBUFS, briefly unbinding
+# port 53 so Docker's embedded resolver gets ICMP port-unreachable (connection
+# refused, dftHo6oy8mUn9W3D). Restart=always in dnsmasq-docker.service handles
+# boot ordering if the bridge is not up yet.
+bind-interfaces
+except-interface=eth0
+no-resolv
+no-hosts
+server=1.1.1.1
+server=8.8.4.4
+server=9.9.9.9
+all-servers
+cache-size=10000
+dns-forward-max=500
+user=nobody
+pid-file=
+log-facility=-
+# Log every query, its forward and its reply (with the serial of the query)
+# to the journal, so a lookup Docker reports as timed out shows whether it
+# reached this forwarder and when each upstream answered. Prod dftHo6
+# 2026-12-19 12:40:40 S1: 11 lookups timed out at once while every upstream
+# counter showed 0 failed, and nothing proved where they were lost. The app
+# network makes a few hundred lookups an hour, so the volume is small.
+log-queries=extra
+log-async=50

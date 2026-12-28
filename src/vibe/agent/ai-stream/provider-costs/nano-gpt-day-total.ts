@@ -1,0 +1,221 @@
+/**
+ * NanoGPT day totals: the per-request receipt (GET /usage/requests/:id) only
+ * lives 24 hours and answers 404 for some billed requests and for every
+ * request it never billed (prod 2026-12-14..18: 46 rows ended "failed" with
+ * HTTP 404, 3 of the body-error ones did get receipts). A 404 alone never
+ * says the cost was zero. The key's usage rollup (GET /api/v1/usage,
+ * group_by=day,model) counts every billable request per model per UTC day,
+ * so once the day and its receipt windows are closed, the rows a receipt
+ * never settled are reconciled against it:
+ *
+ *  - billable requests <= rows with a receipt or a customer debit: none of
+ *    the unresolved rows was billed (cost 0, proven by the day total);
+ *  - otherwise the missing requests were billed: each unresolved row gets
+ *    its share of the model-day's average net cost, the model-day total of
+ *    the absorbed cost matches the wallet.
+ */
+
+import "server-only";
+
+import { coreEnv } from "next-vibe/core/env";
+import { Environment } from "next-vibe/env/env-util";
+import { z } from "zod";
+
+import { resolveWalletProviderApiKey } from "../../env";
+import { ApiProvider } from "../../models/models";
+import { chatModelDefinitions } from "../models-definitions";
+
+const usageBucketSchema = z.object({
+  date: z.string(),
+  model: z.string(),
+  requests: z.number().int().nonnegative(),
+  netCostUsd: z.number().nonnegative(),
+});
+const usageSchema = z.object({
+  object: z.literal("usage"),
+  byDayModel: z.array(usageBucketSchema),
+});
+const modelsSchema = z.object({
+  data: z.array(z.object({ id: z.string(), name: z.string().optional() })),
+});
+
+/** One UTC day of the key's billing, per public model label. */
+export interface NanoGptDayUsage {
+  /** Public label -> billable requests and net USD (after refunds). */
+  byLabel: ReadonlyMap<string, { requests: number; netCostUsd: number }>;
+  /** Model id we send (`model`) -> public label the rollup uses. */
+  labels: ReadonlyMap<string, string>;
+}
+
+export type NanoGptDayUsageResult =
+  | { kind: "usage"; usage: NanoGptDayUsage }
+  | { kind: "failed"; reason: string }
+  | { kind: "disabled" };
+
+/** Reads one closed UTC day (YYYY-MM-DD) of the key's usage rollup. */
+export async function fetchNanoGptDayUsage(
+  day: string,
+  options?: { apiKey: string; fetchImpl: typeof globalThis.fetch },
+): Promise<NanoGptDayUsageResult> {
+  if (!options && coreEnv.NODE_ENV !== Environment.PRODUCTION) {
+    return { kind: "disabled" };
+  }
+  const apiKey = options?.apiKey ?? resolveWalletProviderApiKey("nanoGPT");
+  if (!apiKey) {
+    return { kind: "failed", reason: "no-api-key" };
+  }
+  // oxlint-disable-next-line restricted/restricted-syntax -- external NanoGPT billing API
+  const fetchImpl = options?.fetchImpl ?? fetch;
+  const headers = { Authorization: `Bearer ${apiKey}` };
+  try {
+    // oxlint-disable-next-line restricted/no-raw-fetch -- external NanoGPT billing API
+    const usageResponse = await fetchImpl(
+      `https://api.nano-gpt.com/api/v1/usage?from=${day}&to=${day}&group_by=day,model`,
+      { headers, signal: AbortSignal.timeout(15_000) },
+    );
+    if (!usageResponse.ok) {
+      await usageResponse.body?.cancel().catch(() => undefined);
+      return { kind: "failed", reason: `usage HTTP ${usageResponse.status}` };
+    }
+    const usage = usageSchema.safeParse(await usageResponse.json());
+    if (!usage.success) {
+      return { kind: "failed", reason: "usage-unexpected-shape" };
+    }
+    // oxlint-disable-next-line restricted/no-raw-fetch -- external NanoGPT models API
+    const modelsResponse = await fetchImpl(
+      "https://nano-gpt.com/api/v1/models?detailed=true",
+      { headers, signal: AbortSignal.timeout(15_000) },
+    );
+    if (!modelsResponse.ok) {
+      await modelsResponse.body?.cancel().catch(() => undefined);
+      return { kind: "failed", reason: `models HTTP ${modelsResponse.status}` };
+    }
+    const models = modelsSchema.safeParse(await modelsResponse.json());
+    if (!models.success) {
+      return { kind: "failed", reason: "models-unexpected-shape" };
+    }
+    const byLabel = new Map<string, { requests: number; netCostUsd: number }>();
+    for (const bucket of usage.data.byDayModel) {
+      if (bucket.date !== day) {
+        continue;
+      }
+      const seen = byLabel.get(bucket.model);
+      byLabel.set(bucket.model, {
+        requests: (seen?.requests ?? 0) + bucket.requests,
+        netCostUsd: (seen?.netCostUsd ?? 0) + bucket.netCostUsd,
+      });
+    }
+    const labels = new Map<string, string>();
+    for (const model of models.data.data) {
+      if (model.name) {
+        labels.set(model.id, model.name);
+      }
+    }
+    return { kind: "usage", usage: { byLabel, labels } };
+  } catch {
+    return { kind: "failed", reason: "transport-error" };
+  }
+}
+
+export type DayTotalVerdict =
+  | {
+      kind: "unbilled";
+      billableRequests: number;
+      knownRequests: number;
+    }
+  | {
+      kind: "billed";
+      billableRequests: number;
+      knownRequests: number;
+      /** How many of the unresolved rows the day total says were billed. */
+      billedRows: number;
+      /** Share of the model-day's net cost each unresolved row carries. */
+      costPerRowUsd: number;
+    }
+  | { kind: "unknown-model"; providerModel: string };
+
+/**
+ * Our catalog's name for a NanoGPT route. Catalog names come from NanoGPT's
+ * own model list, so they match the rollup label. A model NanoGPT delisted
+ * leaves /models, but its past days still bill under that label (prod
+ * 2026-12-18 9XY6QkACgjyOao39: lyber/ling-3.2-flash-abliterated, delisted
+ * 12-17, rollup 12-14 "Ling 3.2 Flash Uncensored (Lyber)" with 24 requests).
+ */
+export function nanoGptCatalogLabel(providerModel: string): string | undefined {
+  for (const definition of Object.values(chatModelDefinitions)) {
+    if (
+      definition.providers.some(
+        (provider) =>
+          provider.apiProvider === ApiProvider.NANO_GPT &&
+          provider.providerModel === providerModel,
+      )
+    ) {
+      return definition.name;
+    }
+  }
+  return undefined;
+}
+
+/**
+ * The rollup label for a model id: NanoGPT's own list first; for a model it
+ * no longer lists, our catalog name, but only when that label is in the
+ * day's rollup and no listed model claims it.
+ */
+function rollupLabel(
+  usage: NanoGptDayUsage,
+  providerModel: string,
+  catalogLabel: string | undefined,
+): string | undefined {
+  const listed = usage.labels.get(providerModel);
+  if (listed !== undefined || catalogLabel === undefined) {
+    return listed;
+  }
+  if (!usage.byLabel.has(catalogLabel)) {
+    return undefined;
+  }
+  for (const claimed of usage.labels.values()) {
+    if (claimed === catalogLabel) {
+      return undefined;
+    }
+  }
+  return catalogLabel;
+}
+
+/**
+ * What the day total proves for one model's unresolved rows (pure).
+ * `knownRequests` = that model-day's rows with a receipt (cost, also 0) or a
+ * customer debit; `unresolvedRows` = rows neither settled.
+ */
+export function judgeDayTotal(
+  usage: NanoGptDayUsage,
+  providerModel: string,
+  knownRequests: number,
+  unresolvedRows: number,
+  catalogLabel?: string,
+): DayTotalVerdict {
+  const label = rollupLabel(usage, providerModel, catalogLabel);
+  if (label === undefined) {
+    return { kind: "unknown-model", providerModel };
+  }
+  const bucket = usage.byLabel.get(label) ?? { requests: 0, netCostUsd: 0 };
+  const billedRows = Math.min(
+    unresolvedRows,
+    Math.max(0, bucket.requests - knownRequests),
+  );
+  if (billedRows === 0) {
+    return {
+      kind: "unbilled",
+      billableRequests: bucket.requests,
+      knownRequests,
+    };
+  }
+  const averageUsd = bucket.netCostUsd / bucket.requests;
+  return {
+    kind: "billed",
+    billableRequests: bucket.requests,
+    knownRequests,
+    billedRows,
+    costPerRowUsd:
+      Math.round(((averageUsd * billedRows) / unresolvedRows) * 1e8) / 1e8,
+  };
+}

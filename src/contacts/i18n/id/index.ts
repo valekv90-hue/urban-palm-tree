@@ -1,0 +1,480 @@
+import type { translations as enTranslations } from "../en";
+
+export const translations: typeof enTranslations = {
+  category: "Kontak",
+  tags: {
+    contacts: "kontak",
+    partner: "mitra",
+    customer: "pelanggan",
+    vendor: "pemasok",
+  },
+  enums: {
+    partnerKind: {
+      company: "Perusahaan",
+      person: "Perorangan",
+    },
+    partnerAddressType: {
+      contact: "Kontak",
+      invoice: "Alamat penagihan",
+      delivery: "Alamat pengiriman",
+      other: "Alamat lain",
+    },
+    partnerRoleFilter: {
+      all: "Semua kontak",
+      customer: "Pelanggan",
+      vendor: "Pemasok",
+      user: "Kontak lainnya",
+    },
+    partnerSubscription: {
+      active: "Berlangganan",
+      canceled: "Dibatalkan",
+      none: "Tanpa langganan",
+    },
+    partnerStatusFilter: {
+      active: "Aktif",
+      archived: "Diarsipkan",
+      all: "Semua",
+    },
+  },
+  fields: {
+    ids: { label: "Kontak" },
+    customFilters: { label: "Filter kolom khusus" },
+    companyId: {
+      label: "Perusahaan",
+      description: "Perusahaan pemilik buku alamat tempat kontak ini disimpan.",
+    },
+    partnerId: {
+      label: "Kontak",
+      description: "Kontak yang akan dibuka.",
+    },
+    parentId: {
+      label: "Bagian dari",
+      description:
+        "Isi untuk orang atau alamat tambahan yang berada di bawah kontak perusahaan.",
+      placeholder: "Tanpa perusahaan, berdiri sendiri",
+    },
+    kind: {
+      label: "Jenis",
+      description: "Perusahaan atau perorangan.",
+    },
+    addressType: {
+      label: "Jenis alamat",
+      description:
+        "Untuk orang dan alamat di bawah perusahaan: siapa mereka, atau ke mana faktur dan barang dikirim.",
+    },
+    name: {
+      label: "Nama",
+      description: "Nama resmi perusahaan atau nama lengkap orang.",
+      placeholder: "PT Sumber Makmur Sejahtera",
+    },
+    code: {
+      label: "Kode",
+      description:
+        "Nomor pelanggan atau pemasok Anda. Tidak boleh sama dalam satu perusahaan.",
+      placeholder: "C-1001",
+    },
+    jobTitle: {
+      label: "Jabatan",
+      description: "Peran orang tersebut, misalnya Kepala Pembelian.",
+      placeholder: "Kepala Pembelian",
+    },
+    email: {
+      label: "Email",
+      description: "Alamat tujuan faktur dan penawaran harga.",
+      placeholder: "keuangan@example.com",
+    },
+    phone: {
+      label: "Telepon",
+      description: "Nomor telepon utama.",
+      placeholder: "+62 21 5551234",
+    },
+    website: {
+      label: "Situs web",
+      description: "Situs web perusahaan.",
+      placeholder: "https://example.com",
+    },
+    vatNumber: {
+      label: "Nomor PPN (VAT ID)",
+      description:
+        "VAT ID Uni Eropa dengan awalan kode negara. Wajib untuk faktur reverse charge.",
+      placeholder: "DE123456789",
+    },
+    taxId: {
+      label: "NPWP",
+      description: "Nomor pajak nasional, jika berbeda dari VAT ID.",
+      placeholder: "0123456789012345",
+    },
+    registrationNumber: {
+      label: "Nomor registrasi perusahaan",
+      description: "Nomor Induk Berusaha (NIB) atau nomor daftar perusahaan.",
+      placeholder: "9120001234567",
+    },
+    addressLine1: {
+      label: "Jalan",
+      description: "Nama jalan dan nomor.",
+      placeholder: "Jl. Sudirman No. 12",
+    },
+    addressLine2: {
+      label: "Alamat baris 2",
+      description: "Gedung, lantai, atau u.p.",
+      placeholder: "Lantai 3",
+    },
+    city: {
+      label: "Kota",
+      description: "Kota atau kabupaten.",
+      placeholder: "Jakarta Selatan",
+    },
+    region: {
+      label: "Provinsi",
+      description: "Provinsi, negara bagian, atau wilayah.",
+      placeholder: "DKI Jakarta",
+    },
+    postalCode: {
+      label: "Kode pos",
+      description: "Kode pos.",
+      placeholder: "12190",
+    },
+    country: {
+      label: "Negara",
+      description: "Negara alamat, dalam kode misalnya DE.",
+      placeholder: "Pilih negara",
+    },
+    language: {
+      label: "Bahasa dokumen",
+      description: "Bahasa penawaran harga dan faktur untuk kontak ini.",
+      placeholder: "Pilih bahasa",
+    },
+    isCustomer: {
+      label: "Pelanggan",
+      description: "Anda menjual ke kontak ini.",
+    },
+    isVendor: {
+      label: "Pemasok",
+      description: "Anda membeli dari kontak ini.",
+    },
+    defaultCurrency: {
+      label: "Mata uang",
+      description: "Mata uang bawaan untuk dokumen dengan kontak ini.",
+      placeholder: "IDR",
+    },
+    customerPaymentTermsDays: {
+      label: "Jangka waktu pembayaran pelanggan (hari)",
+      description:
+        "Jumlah hari hingga faktur ke pelanggan ini jatuh tempo. Dipakai untuk tanggal jatuh tempo jika Anda mengosongkannya.",
+      placeholder: "14",
+    },
+    vendorPaymentTermsDays: {
+      label: "Jangka waktu pembayaran pemasok (hari)",
+      description: "Jumlah hari Anda untuk melunasi tagihan pemasok ini.",
+      placeholder: "30",
+    },
+    pricelistId: {
+      label: "Daftar harga",
+      description:
+        "Harga pelanggan untuk baris penawaran, pesanan, dan faktur baru. Kosong = daftar harga default perusahaan.",
+      placeholder: "Default perusahaan",
+    },
+    customerPaymentTermsId: {
+      label: "Syarat pembayaran pelanggan",
+      description:
+        "Cicilan dan diskon bayar cepat pada faktur pelanggan ini. Menggantikan jangka waktu dalam hari.",
+      placeholder: "Jangka waktu hari",
+    },
+    vendorPaymentTermsId: {
+      label: "Syarat pembayaran pemasok",
+      description:
+        "Menentukan jatuh tempo tagihan baru dari pemasok ini. Menggantikan jangka waktu dalam hari.",
+      placeholder: "Jangka waktu hari",
+    },
+    iban: {
+      label: "IBAN",
+      description:
+        "Rekening bank untuk pembayaran dan pengembalian dana. Diperiksa saat disimpan.",
+      placeholder: "DE89 3704 0044 0532 0130 00",
+    },
+    bic: {
+      label: "BIC",
+      description: "Kode SWIFT/BIC bank.",
+      placeholder: "BMRIIDJA",
+    },
+    tags: {
+      label: "Tag",
+      description: "Label bebas untuk mengelompokkan kontak, misalnya grosir.",
+      placeholder: "grosir",
+    },
+    notes: {
+      label: "Catatan internal",
+      description: "Hanya terlihat oleh tim Anda.",
+      placeholder: "Pengiriman hanya sebelum jam 12 siang.",
+    },
+    isActive: {
+      label: "Aktif",
+      description:
+        "Kontak yang diarsipkan tetap menyimpan riwayatnya, tapi tidak muncul lagi di daftar pilihan.",
+    },
+    restore: {
+      label: "Pulihkan",
+      description:
+        "Aktifkan kembali kontak yang diarsipkan, bukan mengarsipkannya.",
+    },
+    search: {
+      label: "Cari",
+      description: "Nama, kode, email, atau VAT ID.",
+      placeholder: "Cari kontak",
+    },
+    subscription: {
+      label: "Langganan",
+      description: "Langganan akun pengguna saat ini.",
+    },
+    role: {
+      label: "Pelanggan atau pemasok",
+      description: "Tampilkan pelanggan, pemasok, atau keduanya.",
+    },
+    status: {
+      label: "Status",
+      description: "Kontak aktif, diarsipkan, atau semua.",
+    },
+    topLevelOnly: {
+      label: "Hanya perusahaan dan perorangan",
+      description:
+        "Sembunyikan alamat dan orang yang berada di bawah perusahaan.",
+    },
+    page: {
+      label: "Halaman",
+      description: "Nomor halaman.",
+    },
+    pageSize: {
+      label: "Per halaman",
+      description: "Jumlah kontak per halaman.",
+    },
+  },
+  response: {
+    custom: "Kolom khusus",
+    customFields: "Definisi kolom khusus",
+    results: "Hasil per kontak",
+    updated: "Diubah",
+    failed: "Tidak diubah",
+    subscription: "Langganan",
+    source: "Catatan",
+    partnerId: "Catatan kontak",
+    userId: "Akun pengguna",
+    id: "ID kontak",
+    displayName: "Kontak",
+    parentName: "Perusahaan",
+    partner: "Kontak",
+    children: "Orang dan alamat",
+    total: "Kontak",
+    quoteCount: "Penawaran",
+    invoiceCount: "Faktur",
+    billCount: "Tagihan pemasok",
+    vendorId: "Data pemasok",
+    createdAt: "Dibuat",
+    updatedAt: "Diperbarui",
+    canEdit: "Bisa diubah",
+    selectedCompanyId: "Perusahaan",
+    currentPage: "Halaman",
+    pageSizeApplied: "Per halaman",
+    pageCount: "Jumlah halaman",
+    roleCounts: "Kontak per peran",
+  },
+  errors: {
+    bulkNotContact: "Akun platform tanpa data kontak: ubah di Pengguna.",
+    bulkNoChange: "Pilih satu kolom untuk diubah.",
+    validation: {
+      title: "Periksa data kontak",
+      description: "Ada kolom yang kosong atau formatnya salah.",
+    },
+    network: {
+      title: "Koneksi terputus",
+      description: "Permintaan tidak sampai ke server. Coba lagi.",
+    },
+    unauthorized: {
+      title: "Silakan masuk",
+      description: "Masuk ke akun Anda untuk mengelola kontak.",
+    },
+    forbidden: {
+      title: "Tidak punya akses ke perusahaan ini",
+      description:
+        "Anda bukan anggota perusahaan ini, atau peran Anda hanya bisa melihat.",
+    },
+    notFound: {
+      title: "Kontak tidak ditemukan",
+      description: "Kontak ini tidak ada atau milik perusahaan lain.",
+    },
+    server: {
+      title: "Kontak gagal disimpan",
+      description: "Terjadi kesalahan di server. Coba lagi sebentar lagi.",
+    },
+    unknown: {
+      title: "Terjadi kesalahan",
+      description: "Permintaan gagal karena alasan yang tidak diketahui.",
+    },
+    unsavedChanges: {
+      title: "Perubahan belum disimpan",
+      description: "Simpan atau batalkan perubahan Anda dulu.",
+    },
+    conflict: {
+      title: "Kode sudah dipakai",
+      description: "Kode ini sudah dipakai kontak lain di perusahaan ini.",
+    },
+    invalidVat: "Format VAT ID {{value}} tidak sesuai dengan negaranya.",
+    invalidIban:
+      "IBAN {{value}} tidak lolos pemeriksaan checksum. Periksa salah ketik.",
+    invalidEmail: "{{value}} bukan alamat email yang valid.",
+    invalidParent:
+      "Kontak induk harus berupa kontak perusahaan di perusahaan yang sama.",
+    duplicateCode: "Kode {{code}} sudah dipakai kontak lain di perusahaan ini.",
+    partnerCompany:
+      "Kontak ini milik perusahaan lain, bukan perusahaan pada dokumen.",
+    partnerNotCustomer: "Kontak ini tidak ditandai sebagai pelanggan.",
+    invalidTermsReference:
+      "Daftar harga atau syarat pembayaran ini tidak ada di perusahaan ini.",
+  },
+  create: {
+    title: "Kontak baru",
+    titleShort: "Kontak baru",
+    description:
+      "Tambahkan pelanggan, pemasok, orang, atau alamat ke buku alamat perusahaan Anda.",
+    success: {
+      title: "Kontak disimpan",
+      description:
+        "Sekarang Anda bisa memilihnya di penawaran, faktur, dan pesanan.",
+    },
+  },
+  list: {
+    title: "Kontak",
+    titleShort: "Kontak",
+    description:
+      "Semua pelanggan dan pemasok perusahaan Anda dalam satu buku alamat. Cari berdasarkan nama, kode, email, atau VAT ID.",
+    success: {
+      title: "Kontak dimuat",
+      description: "Buku alamat sudah terbaru.",
+    },
+  },
+  get: {
+    title: "Kontak",
+    titleShort: "Kontak",
+    description: "Satu kontak lengkap dengan orang, alamat, dan dokumennya.",
+    success: {
+      title: "Kontak dimuat",
+      description: "Menampilkan data yang tersimpan.",
+    },
+  },
+  update: {
+    title: "Ubah kontak",
+    titleShort: "Ubah kontak",
+    description:
+      "Ubah nama, alamat, nomor pajak, data rekening, dan jangka waktu pembayaran.",
+    success: {
+      title: "Kontak diperbarui",
+      description:
+        "Dokumen baru memakai data terbaru. Dokumen yang sudah terbit tetap memakai data lamanya.",
+    },
+  },
+  bulkUpdate: {
+    title: "Ubah kontak terpilih",
+    titleShort: "Ubah kontak",
+    description:
+      "Atur satu kolom di banyak kontak sekaligus: pelanggan atau pemasok, mata uang, termin pembayaran, daftar harga, negara atau bahasa.",
+    success: {
+      title: "Kontak diperbarui",
+      description: "Setiap kontak terpilih menunjukkan apakah ia berubah.",
+    },
+  },
+  archive: {
+    title: "Arsipkan kontak",
+    titleShort: "Arsipkan",
+    description:
+      "Sembunyikan kontak dari daftar pilihan. Penawaran, faktur, dan tagihannya tidak berubah.",
+    success: {
+      title: "Kontak diarsipkan",
+      description:
+        "Kontak tidak muncul lagi di daftar pilihan. Anda bisa memulihkannya kapan saja.",
+    },
+    restored: {
+      title: "Kontak dipulihkan",
+      description: "Kontak muncul lagi di daftar pilihan.",
+    },
+  },
+  widget: {
+    pickSupplier: "Pilih atau tambah pemasok",
+    pickChange: "Ubah",
+    pickNewNamed: "Tambahkan “{{name}}” sebagai kontak baru",
+    pickSearch: "Nama, email, atau NPWP",
+    pickCustomer: "Pilih atau tambah pelanggan",
+    openBalance: "Saldo faktur terbuka",
+    noOpenBalance: "Tidak ada saldo tertunggak",
+    orders: "Pesanan",
+    relationship: "Ringkasan",
+    noRelationship: "Belum ada penjualan terkait",
+    reviewInvoice: "Tinjau faktur terlambat",
+    documentMail: "Email dokumen",
+    noDocumentMail: "Belum ada email faktur tercatat",
+    writeMail: "Tulis email",
+    mailSent: "Terkirim",
+    mailFailed: "Pengiriman gagal",
+    tickets: "Tiket dukungan",
+    back: "Kembali",
+    cancel: "Batal",
+    save: "Simpan kontak",
+    newInvoice: "Faktur baru",
+    newQuote: "Penawaran baru",
+    newOrder: "Pesanan baru",
+    newBill: "Tagihan pemasok baru",
+    newContact: "Kontak baru",
+    addPerson: "Tambah orang atau alamat",
+    edit: "Ubah",
+    archive: "Arsipkan",
+    restore: "Pulihkan",
+    openContact: "Buka kontak",
+    allContacts: "Semua kontak",
+    loading: "Memuat kontak",
+    loadingOne: "Memuat kontak",
+    loadFailed: "Kontak gagal dimuat",
+    retry: "Coba lagi",
+    empty: "Belum ada kontak",
+    emptyHint:
+      "Tambahkan pelanggan atau pemasok pertama Anda. Penawaran dan faktur mengambil datanya dari sini.",
+    noMatch: "Tidak ada kontak yang cocok dengan filter ini",
+    clearFilters: "Hapus filter",
+    select: "Buka",
+    sectionIdentity: "Identitas",
+    sectionContact: "Narahubung",
+    sectionAddress: "Alamat",
+    sectionTax: "Pajak dan registrasi",
+    sectionTerms: "Pembayaran dan bank",
+    sectionMore: "Detail lainnya",
+    sectionNotes: "Catatan",
+    customerBadge: "Pelanggan",
+    vendorBadge: "Pemasok",
+    userBadge: "Pengguna",
+    archivedBadge: "Diarsipkan",
+    activeBadge: "Aktif",
+    colName: "Nama",
+    colReach: "Email dan telepon",
+    colPlace: "Kota",
+    colRole: "Peran",
+    address: "Alamat",
+    terms: "Jangka waktu pembayaran",
+    netDays: "{{days}} hari",
+    dueOnReceipt: "Bayar saat diterima",
+    noChildren: "Belum ada orang atau alamat tambahan.",
+    childrenTitle: "Orang dan alamat",
+    documentsTitle: "Dokumen",
+    quotes: "Penawaran",
+    invoices: "Faktur",
+    bills: "Tagihan pemasok",
+    supplierSettings: "Pengaturan pembelian",
+    archiveTitle: "Arsipkan {{name}}?",
+    archiveMessage:
+      "Kontak hilang dari daftar pilihan. Penawaran, faktur, dan tagihan yang sudah ada tetap memakainya.",
+    archiveFailed: "Kontak gagal diarsipkan",
+    alreadyArchived: "Kontak ini sudah diarsipkan",
+    restoreHint: "Pulihkan agar bisa dipakai lagi di dokumen baru.",
+    count: "{{shown}} dari {{total}}",
+    pageOf: "Halaman {{page}} dari {{pages}}",
+    previous: "Sebelumnya",
+    next: "Berikutnya",
+    vatLabel: "PPN",
+  },
+};

@@ -1,0 +1,364 @@
+import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import { drizzle } from "drizzle-orm/node-postgres";
+import { Pool } from "pg";
+
+import { createLogger } from "../../logger/create-logger";
+import type { LoggerMetadata } from "../../logger/types";
+import { databaseEnv } from "../env";
+import {
+  applyMissingMigrations,
+  BlockedMigrationsError,
+  dateNewEntriesLast,
+  type MigrationJournal,
+  readJournaledMigrations,
+} from "./journal";
+import {
+  MigrationLockRetriesExhausted,
+  runPostgresMigrations,
+} from "./lock-retry";
+import {
+  matchMigrations,
+  planMigrations,
+  type JournaledMigration,
+} from "./match";
+
+const migration = (
+  tag: string,
+  folderMillis: number,
+  sql: string[] = [],
+): JournaledMigration => ({ tag, hash: `hash-${tag}`, folderMillis, sql });
+
+const journal = (...entries: [string, number][]): MigrationJournal => ({
+  version: "7",
+  dialect: "postgresql",
+  entries: entries.map(([tag, when], idx) => ({
+    idx,
+    version: "7",
+    when,
+    tag,
+    breakpoints: true,
+  })),
+});
+
+describe("matchMigrations", () => {
+  const all = [migration("a", 100), migration("b", 200), migration("c", 300)];
+
+  it("finds an entry older than the newest applied one", () => {
+    expect(
+      matchMigrations(all, [
+        { hash: "hash-a", createdAt: 100 },
+        { hash: "hash-c", createdAt: 300 },
+      ]).missing.map(({ tag }) => tag),
+    ).toEqual(["b"]);
+  });
+
+  it("knows an applied entry by tag, by timestamp after an edit, and by hash after re-dating", () => {
+    expect(
+      matchMigrations(all, [
+        { hash: "a", createdAt: 999 },
+        { hash: "hash-before-the-edit", createdAt: 200 },
+        { hash: "hash-c", createdAt: 5 },
+      ]).missing,
+    ).toEqual([]);
+  });
+
+  it("does not let one row prove two entries", () => {
+    // c was applied at 200 and re-dated; b now carries that timestamp.
+    expect(
+      matchMigrations(all, [
+        { hash: "hash-a", createdAt: 100 },
+        { hash: "hash-c", createdAt: 200 },
+      ]).missing.map(({ tag }) => tag),
+    ).toEqual(["b"]);
+  });
+
+  it("requires everything on an empty database and ignores unknown rows", () => {
+    expect(matchMigrations(all, []).missing).toHaveLength(3);
+    expect(
+      matchMigrations(all, [{ hash: "newer", createdAt: 900 }]).missing,
+    ).toHaveLength(3);
+  });
+
+  it("allows a fresh database and an older candidate with newer applied rows", () => {
+    expect(planMigrations(all, []).orderErrors).toEqual([]);
+    const applied = all.map(({ hash, folderMillis }) => ({
+      hash,
+      createdAt: folderMillis,
+    }));
+    expect(planMigrations(all.slice(0, 2), applied)).toMatchObject({
+      missing: [],
+      orderErrors: [],
+    });
+  });
+
+  it("blocks pending entries behind the database or each other", () => {
+    expect(
+      planMigrations(all, [{ hash: "hash-c", createdAt: 300 }]).orderErrors,
+    ).toHaveLength(2);
+    expect(planMigrations([all[1], all[0], all[2]], []).orderErrors).toEqual([
+      "drizzle/a.sql (100) must be dated after 200.",
+    ]);
+  });
+
+  it("reads this repository's journal with every tag on its own file", () => {
+    const migrations = readJournaledMigrations("./drizzle");
+    expect(migrations.length).toBeGreaterThan(300);
+    expect(migrations[0]?.tag).toBe("20251107191741_groovy_misty_knight");
+    expect(new Set(migrations.map(({ hash }) => hash)).size).toBe(
+      migrations.length,
+    );
+  });
+});
+
+describe("dateNewEntriesLast", () => {
+  it("moves new entries past one dated in the future", () => {
+    const before = journal(["a", 100], ["b", 5000]);
+    const after = journal(["a", 100], ["b", 5000], ["c", 300], ["d", 301]);
+    expect(
+      dateNewEntriesLast(before, after)?.entries.map(({ when }) => when),
+    ).toEqual([100, 5000, 5001, 5002]);
+  });
+
+  it("leaves a journal in order alone", () => {
+    const before = journal(["a", 100]);
+    expect(dateNewEntriesLast(before, before)).toBeNull();
+    expect(
+      dateNewEntriesLast(before, journal(["a", 100], ["b", 200])),
+    ).toBeNull();
+  });
+});
+
+const isPostgres = /^postgres/.test(databaseEnv.DATABASE_URL);
+
+describe.skipIf(!isPostgres)("applyMissingMigrations", () => {
+  const name = `migrate_test_${process.pid}`;
+  const admin = new Pool({ connectionString: databaseEnv.DATABASE_URL });
+  const url = new URL(databaseEnv.DATABASE_URL);
+  url.pathname = `/${name}`;
+  let pool: Pool;
+
+  beforeAll(async () => {
+    await admin.query(`CREATE DATABASE ${name}`);
+    pool = new Pool({
+      connectionString: url.toString(),
+      application_name: "migration-test-runner",
+    });
+  });
+  afterAll(async () => {
+    await pool.end();
+    await admin.query(`DROP DATABASE ${name}`);
+    await admin.end();
+  });
+
+  const a = migration("a", 100, ["CREATE TABLE t (id int)"]);
+  const b = migration("b", 200, ["ALTER TABLE t ADD COLUMN late int"]);
+  const c = migration("c", 300, ["ALTER TABLE t ADD COLUMN newer int"]);
+
+  it("applies ordered migrations once and refuses a late migration before DDL", async () => {
+    const db = drizzle(pool);
+    const runs = await Promise.all([
+      applyMissingMigrations(db, [a, b, c]),
+      applyMissingMigrations(db, [a, b, c]),
+    ]);
+    expect(runs.flatMap(({ applied }) => applied)).toEqual(["a", "b", "c"]);
+    expect(await applyMissingMigrations(db, [a, b])).toEqual({ applied: [] });
+
+    const late = migration("late", 250, ["CREATE TABLE late_arrival (id int)"]);
+    const pending = migration("pending", 350, [
+      "CREATE TABLE next_in_order (id int)",
+    ]);
+    await expect(
+      applyMissingMigrations(db, [a, b, late, c, pending]),
+    ).rejects.toThrow("drizzle/late.sql (250) must be dated after 300.");
+    const { rows } = await pool.query(
+      "SELECT to_regclass('late_arrival') AS late, to_regclass('next_in_order') AS pending",
+    );
+    expect(rows).toEqual([{ late: null, pending: null }]);
+  });
+
+  it("names new entries whose objects exist without changing the database", async () => {
+    const byHand = migration("d1", 310, ["ALTER TABLE t ADD COLUMN late int"]);
+    const renamed = migration("d2", 320, [
+      "ALTER TABLE t ADD COLUMN newer int",
+    ]);
+    const pending = migration("d3", 330, [
+      "ALTER TABLE t ADD COLUMN pending int",
+    ]);
+    const run = applyMissingMigrations(drizzle(pool), [
+      a,
+      b,
+      c,
+      byHand,
+      renamed,
+      pending,
+    ]);
+    await expect(run).rejects.toBeInstanceOf(BlockedMigrationsError);
+    await expect(run).rejects.toThrow(/drizzle\/d1.sql[\s\S]*drizzle\/d2.sql/);
+    const { rows } = await pool.query(
+      "SELECT column_name FROM information_schema.columns WHERE table_name = 't' AND column_name = 'pending'",
+    );
+    expect(rows).toHaveLength(0);
+  });
+
+  it("leaves nothing behind when one statement fails", async () => {
+    const good = migration("d", 400, ["CREATE TABLE kept (id int)"]);
+    const bad = migration("e", 500, ["ALTER TABLE missing ADD COLUMN x int"]);
+    await expect(
+      applyMissingMigrations(drizzle(pool), [a, b, c, good, bad]),
+    ).rejects.toThrow();
+    const { rows } = await pool.query<{ kept: string | null; count: string }>(
+      `SELECT to_regclass('public.kept')::text AS kept,
+        (SELECT count(*) FROM __drizzle_migrations__) AS count`,
+    );
+    expect(rows).toEqual([{ kept: null, count: "3" }]);
+  });
+
+  const guarded = migration("guarded", 600, [
+    "ALTER TABLE t ADD COLUMN after_reader int",
+  ]);
+
+  it("adds a trigger while a long read holds the table", async () => {
+    const reader = await pool.connect();
+    await reader.query("BEGIN");
+    await reader.query("SELECT id FROM t");
+    try {
+      const trigger = migration("trigger", 550, [
+        "CREATE FUNCTION keep_row() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RETURN NEW; END'",
+        "CREATE TRIGGER keep_row BEFORE INSERT ON t FOR EACH ROW EXECUTE FUNCTION keep_row()",
+      ]);
+      expect(
+        await runPostgresMigrations(pool, [a, b, c, trigger], {
+          ...createLogger(false, "en-US"),
+          info: () => undefined,
+          warn: () => expect.unreachable("The trigger waited for a reader"),
+        }),
+      ).toEqual({ applied: ["trigger"] });
+      // The next tests know only the entries before this one.
+      await pool.query("DELETE FROM __drizzle_migrations__ WHERE created_at = 550");
+    } finally {
+      await reader.query("ROLLBACK");
+      reader.release();
+    }
+    await pool.query("DROP TRIGGER keep_row ON t; DROP FUNCTION keep_row()");
+  });
+
+  it("releases a queued DDL lock within about a second and retries with blocker evidence", async () => {
+    const holder = await pool.connect();
+    await holder.query("BEGIN");
+    await holder.query("SET LOCAL application_name = 'migration-test-reader'");
+    await holder.query("SELECT id FROM t");
+    const { rows } = await holder.query<{ pid: number }>(
+      "SELECT pg_backend_pid() AS pid",
+    );
+    const holderPid = rows[0].pid;
+    const warning = Promise.withResolvers<LoggerMetadata[]>();
+    const pending = runPostgresMigrations(pool, [a, b, c, guarded], {
+      ...createLogger(false, "en-US"),
+      info: () => undefined,
+      warn: (_message, ...metadata) => warning.resolve(metadata),
+    });
+    try {
+      let ddlWaiting = false;
+      for (let check = 0; check < 75 && !ddlWaiting; check++) {
+        const { rows: waiters } = await pool.query<{ waiting: boolean }>(
+          `SELECT EXISTS (
+             SELECT 1 FROM pg_stat_activity
+             WHERE application_name = 'migration-test-runner'
+               AND wait_event_type = 'Lock'
+               AND $1 = ANY(pg_blocking_pids(pid))
+           ) AS waiting`,
+          [holderPid],
+        );
+        ddlWaiting = waiters[0].waiting;
+        if (!ddlWaiting) {
+          await Bun.sleep(10);
+        }
+      }
+      expect(ddlWaiting).toBe(true);
+      const start = performance.now();
+      await pool.query("SELECT id FROM t");
+      expect(performance.now() - start).toBeLessThan(1_500);
+      expect(await warning.promise).toEqual([
+        expect.objectContaining({
+          attempt: 1,
+          databaseCode: "55P03",
+          blockers: [
+            {
+              pid: holderPid,
+              applicationName: "migration-test-reader",
+              ageMs: expect.any(Number),
+            },
+          ],
+        }),
+      ]);
+    } finally {
+      await holder.query("ROLLBACK");
+      holder.release();
+      await pending.catch(() => undefined);
+    }
+    expect(await pending).toEqual({ applied: ["guarded"] });
+  }, 8_000);
+
+  it("reports all five attempts and leaves the schema and migration ledger unchanged", async () => {
+    await pool.query("CREATE TABLE lock_exhaustion (id int)");
+    const holder = await pool.connect();
+    await holder.query("BEGIN");
+    await holder.query(
+      "SET LOCAL application_name = 'migration-test-long-report'",
+    );
+    await holder.query("SELECT id FROM lock_exhaustion");
+    const { rows } = await holder.query<{ pid: number }>(
+      "SELECT pg_backend_pid() AS pid",
+    );
+    const blocked = migration("exhausted", 700, [
+      "CREATE TABLE rolled_back_early (id int)",
+      "ALTER TABLE lock_exhaustion ADD COLUMN should_not_exist int",
+    ]);
+    const warnings: LoggerMetadata[][] = [];
+    try {
+      const result = await runPostgresMigrations(
+        pool,
+        [a, b, c, guarded, blocked],
+        {
+          ...createLogger(false, "en-US"),
+          info: () => undefined,
+          warn: (_message, ...metadata) => {
+            warnings.push(metadata);
+          },
+        },
+      ).catch((error: Error) => error);
+      expect(result).toBeInstanceOf(MigrationLockRetriesExhausted);
+      expect(result).toMatchObject({
+        message: expect.stringContaining("after 5 attempts (55P03)"),
+        context: {
+          attempt: 5,
+          databaseCode: "55P03",
+          blockerLookupFailed: false,
+          blockers: [
+            {
+              pid: rows[0].pid,
+              ageMs: expect.any(Number),
+              applicationName: "migration-test-long-report",
+            },
+          ],
+        },
+      });
+      expect(warnings).toHaveLength(4);
+      const state = await pool.query(
+        `SELECT to_regclass('public.rolled_back_early') AS created_table,
+           EXISTS(SELECT 1 FROM information_schema.columns
+                  WHERE table_name = 'lock_exhaustion'
+                  AND column_name = 'should_not_exist') AS added_column,
+           EXISTS(SELECT 1 FROM __drizzle_migrations__
+                  WHERE hash = $1) AS recorded`,
+        [blocked.hash],
+      );
+      expect(state.rows).toEqual([
+        { created_table: null, added_column: false, recorded: false },
+      ]);
+    } finally {
+      await holder.query("ROLLBACK");
+      holder.release();
+    }
+  }, 60_000);
+});

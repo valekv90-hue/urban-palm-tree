@@ -1,0 +1,105 @@
+import type { translations as enTranslations } from "../en";
+
+export const translations: typeof enTranslations = {
+  decisionHelp:
+    "Przy danej operacji wybierz, czy dotyczy firmy, czy wydatków prywatnych.",
+  openInbox: "Rozdziel operacje firmowe i prywatne",
+  title: "Prywatność rachunku bankowego",
+  description:
+    "Sprawdź mieszane operacje bankowe, zanim trafią do księgowości.",
+  connection: "Połączenie bankowe",
+  empty: "To połączenie nie ma oczekujących pozycji.",
+  selectConnection:
+    "Wybierz połączenie bankowe, aby zobaczyć ustawienia prywatności.",
+  policy: "Ustawienia prywatności",
+  policyDescription: "Zdecyduj, które operacje mogą trafić do księgowości.",
+  mode: "Tryb",
+  retention: "Przechowywanie w dniach",
+  rules: "Reguły",
+  rulesUsed: "Wykorzystane reguły: {{count}} z {{max}}",
+  rulesSearch: "Szukaj reguł",
+  rulesPrevious: "Wstecz",
+  rulesNext: "Dalej",
+  rulesPage: "Strona {{page}} z {{pages}}",
+  suggestions: "Sugerowani dostawcy",
+  inbox: "Do sprawdzenia",
+  decision: "Decyzja w sprawie operacji",
+  decisionDescription:
+    "Wybierz firmową, aby ją zaimportować, lub prywatną, aby usunąć szczegóły.",
+  operation: "Operacja na regule",
+  ruleField: "Pole dopasowania",
+  ruleMatch: "Typ dopasowania",
+  literal: "Tekst do dopasowania",
+  outcome: "Wynik",
+  ruleSupplier: "Dostawca w podsumowaniu (opcjonalnie)",
+  chooseSupplier: "Wybierz dostawcę",
+  clearSupplier: "Usuń dostawcę",
+  identity: "Identyfikator operacji",
+  always: "Zawsze stosuj tę decyzję wobec tego kontrahenta",
+  apply: "Zastosuj",
+  saved: "Zapisano",
+  ruleSaved: "Zapisano regułę",
+  ruleFailed: "Zapisano decyzję. Nie udało się zapisać reguły.",
+  addSuggestion: "Dodaj regułę firmową",
+  editPolicy: "Edytuj ustawienia",
+  editRule: "Dodaj lub zmień regułę",
+  approving: "Oczekuje na import firmowy",
+  privateAction: "Prywatne",
+  businessAction: "Firmowe",
+  expires: "Wygasa {{date}}",
+  businessExplanation:
+    "W trybie firmowym nowe niedopasowane operacje trafiają do księgowości.",
+  privateExplanation:
+    "Tryb konta prywatnego nie utrzymuje firmowego salda bankowego: zatwierdzone operacje firmowe księgowane są bezpośrednio jako wpłaty lub wypłaty właściciela.",
+  modes: {
+    mixed: "Konto mieszane",
+    business: "Konto wyłącznie firmowe",
+    private: "Konto prywatne (wpłaty/wypłaty właściciela)",
+  },
+  outcomes: {
+    business: "Firmowa",
+    private: "Prywatna",
+  },
+  ruleFields: {
+    counterparty: "Kontrahent",
+    iban: "IBAN",
+    description: "Opis",
+  },
+  matches: {
+    equals: "Dokładnie",
+    contains: "Zawiera",
+    startsWith: "Zaczyna się od",
+  },
+  operations: {
+    policy: "Zmień ustawienia",
+    set: "Dodaj lub zastąp regułę",
+    remove: "Usuń regułę",
+  },
+  errors: {
+    rulesFull:
+      "To połączenie ma już {{max}} reguł. Usuń te, których nie potrzebujesz, i dodaj nową.",
+    forbidden: "To połączenie bankowe nie należy do Ciebie.",
+    invalid: "Sprawdź pola i spróbuj ponownie.",
+    conflict: "Operacja uległa zmianie lub jej dane wygasły.",
+    unavailable: "Nie udało się wykonać operacji prywatności.",
+    import: "Nie udało się zaimportować zatwierdzonej operacji.",
+  },
+  firstSetupHint:
+    "Filtr prywatności jest włączony. Transakcje zgodne z regułami firmowymi trafiają do księgi. Nieznane czekają 30 dni w skrzynce do sprawdzenia, prywatne są usuwane.",
+  ruleLiteral: "Rozpoznawaj po",
+  ruleLiteralHint:
+    "Skróć do części, która zawsze się pojawia, np. UAI przy płatności kartą.",
+  autoMatched: "Dopasowano do rachunku",
+  progress: "Posortowano {{done}} z {{total}}",
+  sentToBooks: "{{name}} trafia do ksiąg",
+  keptPrivate: "{{name}} zostaje prywatne, szczegóły usunięte",
+  matchedBill: "dopasowano do rachunku",
+  inboxDone: "Nie ma nic do sprawdzenia",
+  inboxDoneHint:
+    "Nowe nieznane transakcje trafiają tu po każdym imporcie i czekają 30 dni.",
+  unnamed: "Transakcja bankowa",
+  remember: "Zapamiętaj na przyszłość",
+  supplierSuggested: "Podpowiedź z opisu transakcji.",
+  laterAction: "Później",
+  upNext: "Następne ({{count}})",
+};

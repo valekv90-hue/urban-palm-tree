@@ -1,0 +1,6 @@
+[Unit]
+Description=Email operations when host evidence collection fails
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/ha-mail --event service "journalctl -u %i"

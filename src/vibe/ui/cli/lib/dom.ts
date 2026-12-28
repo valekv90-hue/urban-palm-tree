@@ -1,0 +1,129 @@
+export const scrollToTop: (behavior?: ScrollBehavior) => void = (): void =>
+  undefined;
+
+export function getScrollX(): number {
+  return 0;
+}
+
+export function getScrollY(): number {
+  return 0;
+}
+
+export const scrollToPosition: (
+  x: number,
+  y: number,
+  behavior?: ScrollBehavior,
+) => void = (): void => undefined;
+
+export function triggerPrint(): void {
+  process.stdout.write("\u001B[?1049h");
+}
+
+export function getReferrer(): string {
+  return "";
+}
+
+export function getHistoryPosition(): {
+  length: number | null;
+  index: number | null;
+  entryKey: string | null;
+} {
+  return { length: null, index: null, entryKey: null };
+}
+
+export function getDocumentScrollHeight(): number {
+  return 0;
+}
+
+export function getDocumentBody(): null {
+  return null;
+}
+
+export function getCurrentScript(): null {
+  return null;
+}
+
+export const getElementById: (id: string) => null = (): null => null;
+
+export const querySelector: <T extends Element = Element>(
+  selector: string,
+  guard?: (el: Element) => el is T,
+) => T | null = (): null => null;
+
+export const addDocumentListener: <K extends keyof DocumentEventMap>(
+  event: K,
+  handler: (e: DocumentEventMap[K]) => void,
+) => () => void = (): (() => void) => (): void => undefined;
+
+export const addWindowListener: <K extends keyof WindowEventMap>(
+  event: K,
+  handler: (e: WindowEventMap[K]) => void,
+  options?: boolean | AddEventListenerOptions,
+) => () => void = (): (() => void) => (): void => undefined;
+
+export function getVisibilityState(): DocumentVisibilityState {
+  return "visible";
+}
+
+/** Whether the page has keyboard focus; null where there is no document. */
+export function getDocumentHasFocus(): boolean | null {
+  return null;
+}
+
+/** Whether the page holds unsaved typed text; null where there is no document. */
+export function hasUnsavedTextInput(): boolean | null {
+  return null;
+}
+
+/** No browser page here: nothing to key page-lifecycle state on. */
+export function getPageScope(): null {
+  return null;
+}
+
+export interface MediaActivity {
+  playing: boolean;
+  recording: boolean;
+}
+
+/** No document media here: the stale-tab reload never runs on this platform. */
+export function startMediaObservation(): void {
+  // Nothing to observe outside a browser document.
+}
+
+export function getMediaActivity(): MediaActivity {
+  return { playing: false, recording: false };
+}
+
+export function getReadyState(): DocumentReadyState {
+  return "complete";
+}
+
+export function onDOMReady(fn: () => void): void {
+  fn();
+}
+
+export const createElement: <K extends keyof HTMLElementTagNameMap>(
+  tag: K,
+) => HTMLElementTagNameMap[K] | null = (): null => null;
+
+export const appendToBody: (el: HTMLElement) => void = (): void => undefined;
+
+export const observeRootMutations: (
+  callback: MutationCallback,
+  options: MutationObserverInit,
+) => () => void = (): (() => void) => (): void => undefined;
+
+export const prefetchAsset: (
+  href: string,
+  as: string,
+  limitMs: number,
+) => Promise<"load" | "error" | "limit" | "unsupported"> = (): Promise<
+  "load" | "error" | "limit" | "unsupported"
+> => Promise.resolve("unsupported");
+
+export const refreshCachedAsset: (
+  href: string,
+  limitMs: number,
+) => Promise<"load" | "error" | "limit" | "unsupported"> = (): Promise<
+  "load" | "error" | "limit" | "unsupported"
+> => Promise.resolve("unsupported");

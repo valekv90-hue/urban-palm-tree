@@ -1,0 +1,148 @@
+import type { translations as enTranslations } from "../en";
+
+export const translations: typeof enTranslations = {
+  category: "Konto",
+  title: "Potwierdź e-mail",
+  titleShort: "Potwierdź e-mail",
+  description:
+    "Potwierdź adres e-mail linkiem, który Ci wysłaliśmy. Bez tokenu link zostanie wysłany ponownie.",
+  tag: "potwierdz-email",
+  token: {
+    label: "Token potwierdzający",
+    description:
+      "Z linku w e-mailu potwierdzającym. Zostaw puste, aby wysłać e-mail ponownie.",
+    placeholder: "Token z e-maila",
+  },
+  response: {
+    verified: "Potwierdzono",
+    message: "Status",
+    email: "E-mail",
+    emailChanged: "E-mail zmieniony",
+  },
+  widget: {
+    heroTitle: "Potwierdź e-mail",
+    heroDescription: "Jedno kliknięcie i adres jest potwierdzony.",
+    confirmButton: "Potwierdź mój e-mail",
+    confirming: "Potwierdzanie...",
+    doneTitle: "E-mail potwierdzony",
+    doneDescription: "Adres potwierdzony. Wszystko gotowe.",
+    resend: "Wyślij nowy link",
+    continue: "Dalej",
+    changedTitle: "E-mail zmieniony",
+    changedDescription:
+      "Od teraz logujesz się adresem {{email}}. Stary adres nie jest już używany.",
+  },
+  accountChallenge: {
+    settings: "Ustawienia konta",
+    prompt:
+      "Wpisz sześciocyfrowy kod wysłany na {{email}}. Masz na to 30 minut. Możesz też kliknąć link w wiadomości i zalogować się ponownie.",
+    mail: "Potwierdź adres e-mail, klikając poniższy link. Przy logowaniu możesz też wpisać ten kod w ciągu 30 minut.",
+    notice:
+      "Potwierdź adres e-mail {{email}}. W międzyczasie możesz normalnie korzystać z konta.",
+    undeliverable:
+      "Nie udało się dostarczyć wiadomości na {{email}}. Jeśli masz otwarte konto, sprawdź adres w ustawieniach. Możesz też skontaktować się z pomocą.",
+    invalid:
+      "Kod jest błędny lub stracił ważność. Sprawdź ostatnią wiadomość lub poproś o nowy kod.",
+    paced:
+      "Twoja poczta dostaje teraz od nas dużo wiadomości. Spróbuj ponownie za minutę.",
+    cooldown: "Kolejną wiadomość możesz zamówić po pięciu minutach.",
+    dismiss: "Ukryj",
+  },
+  creditsPrompt: {
+    title: "Potwierdź adres e-mail",
+    description:
+      "Otwórz link z naszej wiadomości, a następnie sprawdź saldo swoich kredytów.",
+    resend: "Wyślij link ponownie",
+    sending: "Wysyłanie...",
+    sent: "Link wysłany na {{email}}. Zajrzyj też do spamu.",
+  },
+  email: {
+    subject: "Potwierdź adres e-mail w {{appName}}",
+    title: "Potwierdź e-mail",
+    previewText: "Potwierdź adres e-mail, aby dokończyć konfigurację konta.",
+    greeting: "Cześć {{name}},",
+    body: "Po potwierdzeniu adresu możesz wykorzystać do {{credits}} darmowych kredytów miesięcznie. Karta płatnicza nie jest potrzebna.",
+    newsletter:
+      "Ten link potwierdza też zapis na newsletter. Po zalogowaniu możesz sprawdzić, czy premia trafiła na Twoje konto.",
+    button: "Potwierdź adres e-mail",
+    reminder: {
+      subject: "Twój adres e-mail nadal czeka na potwierdzenie",
+      previewText: "Potwierdź adres za pomocą linku.",
+      body: "Użyj linku poniżej, aby zweryfikować konto w {{appName}}, a następnie zaloguj się i sprawdź saldo.",
+    },
+    expiry:
+      "Link działa przez {{days}} dni. Jeśli nie zakładałeś konta, zignoruj tę wiadomość.",
+    signoff: "Zespół {{appName}}",
+  },
+  changedNotice: {
+    subject: "Zmieniono adres e-mail Twojego konta {{appName}}",
+    title: "Twój adres e-mail został zmieniony",
+    previewText: "Twoje konto {{appName}} nie korzysta już z tego adresu.",
+    greeting: "Cześć {{name}},",
+    body: "Twoje konto {{appName}} jest teraz przypisane do adresu {{email}}. Adresem {{oldEmail}} już się nie zalogujesz, a wiadomości o koncie będą przychodzić na nowy adres.",
+    notYouTitle: "To nie Ty?",
+    notYou:
+      "Możliwe, że ktoś inny ma dostęp do Twojego konta. Odpowiedz na tę wiadomość albo od razu napisz do naszego wsparcia. Sprawdzimy zmianę i zabezpieczymy konto.",
+    button: "Skontaktuj się ze wsparciem",
+    signoff: "Zespół {{appName}}",
+  },
+  emailTemplates: {
+    name: "Potwierdzenie e-maila",
+    description:
+      "Wysyłany po rejestracji i na żądanie, aby potwierdzić e-mail konta",
+    category: "Konto",
+  },
+  errors: {
+    emailTaken:
+      "Ten adres należy już do innego konta. Twój e-mail się nie zmienił.",
+    invalidToken:
+      "Ten link jest nieprawidłowy lub wygasł. Poproś o nowy w Ustawieniach.",
+    userNotFound: "Nie znaleziono konta.",
+    failed: "Nie udało się potwierdzić e-maila.",
+    needLogin: "Zaloguj się, aby wysłać e-mail potwierdzający ponownie.",
+    validation: {
+      title: "Błąd walidacji",
+      description: "Sprawdź dane i spróbuj ponownie",
+    },
+    unauthorized: {
+      title: "Brak autoryzacji",
+      description: "Zaloguj się, aby wysłać e-mail potwierdzający ponownie",
+    },
+    server: {
+      title: "Błąd serwera",
+      description: "Potwierdzenie nie powiodło się z powodu błędu serwera",
+    },
+    unknown: {
+      title: "Nieznany błąd",
+      description: "Wystąpił nieoczekiwany błąd",
+    },
+    network: {
+      title: "Błąd sieci",
+      description: "Połączenie sieciowe nie powiodło się",
+    },
+    forbidden: {
+      title: "Dostęp zabroniony",
+      description: "Nie masz uprawnień do tej akcji",
+    },
+    notFound: {
+      title: "Nie znaleziono",
+      description: "Nie znaleziono konta",
+    },
+    unsavedChanges: {
+      title: "Niezapisane zmiany",
+      description: "Masz niezapisane zmiany",
+    },
+    conflict: {
+      title: "Konflikt",
+      description: "Wystąpił konflikt",
+    },
+  },
+  success: {
+    title: "Gotowe",
+    description: "Potwierdzenie e-maila zaktualizowane",
+    verified: "Twój e-mail jest potwierdzony.",
+    alreadyVerified: "Twój e-mail jest już potwierdzony.",
+    emailChanged: "Gotowe. Twój e-mail to teraz {{email}}.",
+    sent: "Wysłano e-mail potwierdzający. Sprawdź skrzynkę.",
+  },
+};

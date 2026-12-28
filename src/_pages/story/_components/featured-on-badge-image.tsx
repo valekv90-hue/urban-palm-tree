@@ -1,0 +1,186 @@
+"use client";
+
+import { recordExternalImageFallback } from "next-vibe/logger/client-context";
+import { Image } from "next-vibe/ui/components/image";
+import { Span } from "next-vibe/ui/components/span";
+import { useThemeToggle } from "next-vibe/ui/components/theme-provider";
+import { getElementById } from "next-vibe/ui/lib/dom";
+import { type JSX, useEffect, useId, useRef, useState } from "react";
+
+type Variant = "light" | "dark";
+
+/**
+ * Light/dark badge images of one directory. A hotlinked badge whose load
+ * fails switches to its self-hosted copy once, and the failure is recorded as
+ * a handled fallback so the error monitor sees a visible badge instead of a
+ * broken image (prod 2026-12-08 3A6zoO: LaunchNest's badge host gave no
+ * response for 38.6 s).
+ */
+export function FeaturedOnBadgeImage({
+  img,
+  imgDark,
+  fallbackImg,
+  alt,
+  width,
+  height,
+  className,
+}: {
+  img: string;
+  imgDark?: string;
+  fallbackImg?: { light: string; dark?: string; preloadLight?: boolean };
+  alt: string;
+  width: number;
+  height: number;
+  className: string;
+}): JSX.Element {
+  const { theme, isMounted } = useThemeToggle();
+  const wrapperId = useId();
+  const [fallenBack, setFallenBack] = useState<Record<Variant, boolean>>({
+    light: false,
+    dark: false,
+  });
+  // The failed URL is read when the error fires: the swap re-renders the
+  // element with the copy before the effect records the fallback.
+  const pendingFailures = useRef<
+    { event: Event; url: string | null; variant: Variant }[]
+  >([]);
+
+  const lightFallback = fallbackImg?.light;
+  const preloadedLight = fallbackImg?.preloadLight ? lightFallback : undefined;
+  useEffect(() => {
+    // The light embed can fail before React attaches the image error handler.
+    const image = getElementById(wrapperId)?.querySelector("img");
+    if (
+      lightFallback &&
+      lightFallback !== img &&
+      image?.getAttribute("src") === img &&
+      image.currentSrc &&
+      image.complete &&
+      image.naturalWidth === 0
+    ) {
+      void image.decode().catch(() => {
+        if (image.isConnected && image.getAttribute("src") === img) {
+          setFallenBack((current) =>
+            current.light ? current : { ...current, light: true },
+          );
+        }
+      });
+    }
+  }, [img, lightFallback, wrapperId]);
+
+  useEffect(() => {
+    // Runs after the swap rendered, so the wrapper shows the copy.
+    if (
+      (!fallenBack.light && !fallenBack.dark) ||
+      pendingFailures.current.length === 0
+    ) {
+      return;
+    }
+    const wrapper = getElementById(wrapperId);
+    if (!wrapper) {
+      return;
+    }
+    for (const failure of pendingFailures.current) {
+      const replacement =
+        preloadedLight && failure.variant === "light"
+          ? wrapper.lastElementChild
+          : null;
+      recordExternalImageFallback(
+        failure.event,
+        replacement instanceof HTMLImageElement ? replacement : wrapper,
+        failure.url,
+      );
+    }
+    pendingFailures.current = [];
+  }, [fallenBack, preloadedLight, wrapperId]);
+
+  const fallbackFor = (variant: Variant): string | undefined =>
+    variant === "dark"
+      ? (fallbackImg?.dark ?? fallbackImg?.light)
+      : fallbackImg?.light;
+
+  const onFailure =
+    (variant: Variant) =>
+    (event: Event): void => {
+      // Swap once: a failing self-hosted copy is our own asset and must
+      // still be reported as a failure.
+      if (fallenBack[variant] || !fallbackFor(variant)) {
+        return;
+      }
+      const target = event.target;
+      pendingFailures.current.push({
+        event,
+        variant,
+        url:
+          target instanceof HTMLImageElement
+            ? target.currentSrc || target.src || null
+            : null,
+      });
+      setFallenBack((current) => ({ ...current, [variant]: true }));
+    };
+
+  // Keep the hotlinked light URL in SSR HTML so directory badge verifiers see
+  // it, then switch the hidden light variant to the local copy once mounted in
+  // dark mode (symmetric to useDarkCopy below).
+  const useLightCopy =
+    fallenBack.light || (Boolean(imgDark) && isMounted && theme === "dark");
+  const lightSrc = useLightCopy ? (fallbackFor("light") ?? img) : img;
+  const showPreloadedLight =
+    Boolean(preloadedLight) && lightSrc === preloadedLight;
+  const lightClassName = `${className} ${imgDark ? "block dark:hidden" : "block"}`;
+  // Keep the local dark copy available for first paint. Its hotlink is needed
+  // only after the browser resolves the theme and displays the dark badge.
+  const useDarkCopy = fallenBack.dark || !isMounted || theme !== "dark";
+  const darkSrc =
+    imgDark && useDarkCopy ? (fallbackFor("dark") ?? imgDark) : imgDark;
+
+  return (
+    <Span id={wrapperId} className="inline-flex items-center">
+      <Image
+        src={preloadedLight ? img : lightSrc}
+        alt={showPreloadedLight ? "" : alt}
+        width={width}
+        height={height}
+        unoptimized
+        loading={fallenBack.light ? "eager" : undefined}
+        onErrorEvent={
+          fallbackImg && lightSrc === img && lightSrc !== fallbackFor("light")
+            ? onFailure("light")
+            : undefined
+        }
+        className={showPreloadedLight ? "hidden" : lightClassName}
+      />
+      {darkSrc ? (
+        <Image
+          src={darkSrc}
+          alt={alt}
+          width={width}
+          height={height}
+          unoptimized
+          loading={fallenBack.dark ? "eager" : undefined}
+          onErrorEvent={
+            fallbackImg &&
+            darkSrc === imgDark &&
+            darkSrc !== fallbackFor("dark")
+              ? onFailure("dark")
+              : undefined
+          }
+          className={`${className} hidden dark:block`}
+        />
+      ) : null}
+      {/* Start the local transfer before the external request can fail offline. */}
+      {preloadedLight ? (
+        <Image
+          src={preloadedLight}
+          alt={showPreloadedLight ? alt : ""}
+          width={width}
+          height={height}
+          unoptimized
+          loading="eager"
+          fetchPriority="low"
+          className={showPreloadedLight ? lightClassName : "hidden"}
+        />
+      ) : null}
+    </Span>
+  );
+}

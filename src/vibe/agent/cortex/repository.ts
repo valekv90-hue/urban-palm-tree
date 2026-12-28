@@ -1,0 +1,711 @@
+import "server-only";
+
+/**
+ * Cortex Shared Repository
+ * Path utilities and common operations for the virtual filesystem
+ */
+import { and, eq, inArray, sql } from "drizzle-orm";
+import type { CountryLanguage } from "next-vibe/core/i18n/core/config";
+import { db } from "next-vibe/database";
+
+import {
+  DOCUMENTS_PREFIX,
+  getLocaleRootsSync,
+  MEMORIES_PREFIX,
+  NATIVE_WRITABLE_PREFIXES,
+  VIRTUAL_MOUNTS,
+} from "./_shared/roots";
+import { CORTEX_MAX_PATH_LENGTH } from "./constants";
+import { type CortexNode, cortexNodes } from "./db";
+import { CortexNodeType, type CortexNodeTypeValue } from "./enum";
+
+/** Maximum nesting depth */
+const MAX_DEPTH = 20;
+
+/** Virtual mounts that support write-through (write/edit/delete/move) */
+export const WRITABLE_MOUNTS = ["/skills", "/ssh"] as const;
+
+/**
+ * Virtual mounts whose content is materialized into cortex_nodes and embedded
+ * for semantic search.
+ *
+ * EXCLUDES:
+ *  - /ssh — browses LIVE filesystems (local node:fs / remote SFTP). Embedding it
+ *    would index volatile, potentially huge, and sensitive content (credentials,
+ *    server configs). SSH read/list/tree/write/exec still work via the resolver,
+ *    served live — they never need a cortex_nodes index row.
+ *  - /favorites — thin pointers; no semantic value, resolved live on demand.
+ */
+export const EMBEDDABLE_MOUNTS = [
+  "/threads",
+  "/skills",
+  "/tasks",
+  "/uploads",
+  "/searches",
+  "/gens",
+] as const;
+
+/**
+ * Whether a virtual-mount path may be materialized + embedded into cortex_nodes.
+ * SSH and favorites are excluded by construction — see EMBEDDABLE_MOUNTS.
+ */
+export function isEmbeddableMount(path: string): boolean {
+  return EMBEDDABLE_MOUNTS.some(
+    (mount) => path === mount || path.startsWith(`${mount}/`),
+  );
+}
+
+export {
+  DOCUMENTS_PREFIX,
+  getLocaleRootsSync,
+  MEMORIES_PREFIX,
+  NATIVE_WRITABLE_PREFIXES,
+  VIRTUAL_MOUNTS,
+};
+
+/**
+ * Check if a path is under a native writable prefix, accepting both canonical
+ * (English) paths and locale-aware paths.
+ * Returns the canonical prefix if writable, null otherwise.
+ */
+export function getCanonicalWritablePrefix(
+  path: string,
+  locale?: CountryLanguage,
+): (typeof NATIVE_WRITABLE_PREFIXES)[number] | null {
+  // Check English canonical first
+  for (const prefix of NATIVE_WRITABLE_PREFIXES) {
+    if (path === prefix || path.startsWith(`${prefix}/`)) {
+      return prefix;
+    }
+  }
+  // Check locale-aware roots if locale provided
+  if (locale) {
+    const roots = getLocaleRootsSync(locale);
+    if (path === roots.memories || path.startsWith(`${roots.memories}/`)) {
+      return MEMORIES_PREFIX;
+    }
+    if (path === roots.documents || path.startsWith(`${roots.documents}/`)) {
+      return DOCUMENTS_PREFIX;
+    }
+  }
+  return null;
+}
+
+/**
+ * Whether a path is native (stored content lives in cortex_nodes.content):
+ * /documents/* or /memories/* (canonical or locale-aware). Virtual mounts are
+ * NOT native — their content is resolved live from source tables and never
+ * persisted in cortex_nodes.
+ */
+export function isNativePath(path: string, locale?: CountryLanguage): boolean {
+  return getCanonicalWritablePrefix(path, locale) !== null;
+}
+
+/**
+ * Normalize a locale-aware path to its canonical English equivalent.
+ * e.g. /erinnerungen/identität/name.md → /memories/identity/name.md
+ * Only remaps the ROOT segment; subdirectory names are preserved as-is.
+ * If the path is already canonical (or not locale-specific), returns as-is.
+ */
+export function normalizeToCanonicalPath(
+  path: string,
+  locale: CountryLanguage,
+): string {
+  const roots = getLocaleRootsSync(locale);
+  // Remap locale root → canonical root (only root segment)
+  if (path === roots.memories) {
+    return MEMORIES_PREFIX;
+  }
+  if (path.startsWith(`${roots.memories}/`)) {
+    return MEMORIES_PREFIX + path.slice(roots.memories.length);
+  }
+  if (path === roots.documents) {
+    return DOCUMENTS_PREFIX;
+  }
+  if (path.startsWith(`${roots.documents}/`)) {
+    return DOCUMENTS_PREFIX + path.slice(roots.documents.length);
+  }
+  return path;
+}
+
+/**
+ * Normalize a path: resolve "..", ensure leading "/", remove trailing "/", collapse "//"
+ */
+export function normalizePath(raw: string): string {
+  // Ensure leading slash
+  let path = raw.startsWith("/") ? raw : `/${raw}`;
+
+  // Collapse multiple slashes
+  path = path.replaceAll(/\/+/g, "/");
+
+  // Remove trailing slash (except for root)
+  if (path.length > 1 && path.endsWith("/")) {
+    path = path.slice(0, -1);
+  }
+
+  // Resolve ".." segments
+  const segments = path.split("/").filter(Boolean);
+  const resolved: string[] = [];
+  for (const seg of segments) {
+    if (seg === "..") {
+      resolved.pop();
+    } else if (seg !== ".") {
+      resolved.push(seg);
+    }
+  }
+
+  return `/${resolved.join("/")}`;
+}
+
+/**
+ * Identify the first invalid path condition without including the path in logs.
+ */
+export function getPathValidationError(path: string): string | null {
+  if (path.length > CORTEX_MAX_PATH_LENGTH) {
+    return "path-too-long";
+  }
+  if (!path.startsWith("/")) {
+    return "missing-leading-slash";
+  }
+  if (path.includes("..")) {
+    return "double-dot";
+  }
+  if (path.includes("//")) {
+    return "repeated-slash";
+  }
+
+  const segments = path.split("/").filter(Boolean);
+  if (segments.length > MAX_DEPTH) {
+    return "path-too-deep";
+  }
+
+  // No empty or whitespace-only segments
+  for (const seg of segments) {
+    if (seg.trim().length === 0) {
+      return "blank-segment";
+    }
+    // No control characters - intentional use of control char regex
+    // eslint-disable-next-line no-control-regex
+    if (/[\u0000-\u001F\u007F]/.test(seg)) {
+      return "control-character";
+    }
+    // Reject % in path segments (URL-encoding/wildcard ambiguity); _ is valid
+    // because Cortex LIKE prefix queries escape SQL LIKE wildcards.
+    if (seg.includes("%")) {
+      return "sql-like-wildcard";
+    }
+  }
+
+  return null;
+}
+
+/**
+ * Escape SQL LIKE wildcards (`\`, `%`, `_`) so paths match literally with
+ * `ESCAPE '\'`.
+ */
+export function escapeLikePattern(value: string): string {
+  return value.replaceAll(/([%_\\])/g, "\\$1");
+}
+
+export function isValidPath(path: string): boolean {
+  return getPathValidationError(path) === null;
+}
+
+/**
+ * Check if a path is writable (under /documents/ or /memories/, canonical or locale-aware).
+ * Pass locale to also accept locale-aware paths (e.g. /erinnerungen/, /dokumente/).
+ */
+export function isWritablePath(path: string, locale: CountryLanguage): boolean {
+  return getCanonicalWritablePrefix(path, locale) !== null;
+}
+
+/**
+ * Check if a path is under a writable virtual mount (write-through to native repo)
+ */
+export function isVirtualWritable(path: string): boolean {
+  return WRITABLE_MOUNTS.some(
+    (mount) => path === mount || path.startsWith(`${mount}/`),
+  );
+}
+
+/**
+ * Check if a path is a virtual mount (resolved from existing tables).
+ * Locale-aware paths for memories/documents are NOT virtual mounts.
+ */
+export function isVirtualMount(path: string, locale: CountryLanguage): boolean {
+  if (path === "/") {
+    return true;
+  }
+  // If it's a writable native path (incl. locale variants), not a virtual mount
+  if (locale && getCanonicalWritablePrefix(path, locale) !== null) {
+    return false;
+  }
+  if (getCanonicalWritablePrefix(path) !== null) {
+    return false;
+  }
+  return VIRTUAL_MOUNTS.some(
+    (mount) => path === mount || path.startsWith(`${mount}/`),
+  );
+}
+
+/**
+ * Get the mount prefix for a path, or null if unrecognized.
+ * Pass locale to also recognize locale-aware paths (returns canonical prefix).
+ */
+export function getMountPrefix(
+  path: string,
+  locale: CountryLanguage,
+):
+  | (typeof VIRTUAL_MOUNTS)[number]
+  | (typeof NATIVE_WRITABLE_PREFIXES)[number]
+  | null {
+  // Check canonical native writable prefixes first
+  for (const prefix of NATIVE_WRITABLE_PREFIXES) {
+    if (path === prefix || path.startsWith(`${prefix}/`)) {
+      return prefix;
+    }
+  }
+  // Check locale-aware roots → return canonical
+  if (locale) {
+    const canonicalPrefix = getCanonicalWritablePrefix(path, locale);
+    if (canonicalPrefix) {
+      return canonicalPrefix;
+    }
+  }
+  for (const mount of VIRTUAL_MOUNTS) {
+    if (path === mount || path.startsWith(`${mount}/`)) {
+      return mount;
+    }
+  }
+  return null;
+}
+
+/**
+ * Get parent path: "/documents/notes/meeting.md" -> "/documents/notes"
+ */
+export function parentPath(path: string): string {
+  const lastSlash = path.lastIndexOf("/");
+  if (lastSlash <= 0) {
+    return "/";
+  }
+  return path.slice(0, lastSlash);
+}
+
+/**
+ * Get basename: "/documents/notes/meeting.md" -> "meeting.md"
+ */
+export function basename(path: string): string {
+  const lastSlash = path.lastIndexOf("/");
+  return path.slice(lastSlash + 1);
+}
+
+/**
+ * Get depth: "/" = 0, "/a" = 1, "/a/b" = 2
+ */
+export function pathDepth(path: string): number {
+  if (path === "/") {
+    return 0;
+  }
+  return path.split("/").filter(Boolean).length;
+}
+
+/**
+ * Parse YAML-style frontmatter from markdown content.
+ * Returns the extracted key-value pairs and the body without frontmatter.
+ */
+export function parseFrontmatter(content: string): {
+  frontmatter: Record<string, string | number | boolean | null>;
+  body: string;
+} {
+  const match = content.match(/^---\n([\s\S]*?)\n---\n?([\s\S]*)$/);
+  if (!match) {
+    return { frontmatter: {}, body: content };
+  }
+
+  const yamlBlock = match[1];
+  const body = match[2];
+  const frontmatter: Record<string, string | number | boolean | null> = {};
+
+  for (const line of yamlBlock.split("\n")) {
+    const colonIdx = line.indexOf(":");
+    if (colonIdx === -1) {
+      continue;
+    }
+    const key = line.slice(0, colonIdx).trim();
+    const rawValue = line.slice(colonIdx + 1).trim();
+
+    if (!key) {
+      continue;
+    }
+
+    // Parse value types
+    if (rawValue === "true") {
+      frontmatter[key] = true;
+    } else if (rawValue === "false") {
+      frontmatter[key] = false;
+    } else if (rawValue === "null" || rawValue === "") {
+      frontmatter[key] = null;
+    } else if (/^-?\d+(\.\d+)?$/.test(rawValue)) {
+      frontmatter[key] = Number(rawValue);
+    } else {
+      // Strip surrounding quotes
+      frontmatter[key] =
+        rawValue.startsWith('"') && rawValue.endsWith('"')
+          ? rawValue.slice(1, -1)
+          : rawValue;
+    }
+  }
+
+  return { frontmatter, body };
+}
+
+/**
+ * Get a Cortex node by user + path. Soft-deleted (tombstoned) nodes are
+ * invisible — the tombstone row lingers only for sync propagation.
+ */
+export async function getNode(
+  userId: string,
+  path: string,
+): Promise<CortexNode | null> {
+  const rows = await db
+    .select()
+    .from(cortexNodes)
+    .where(
+      and(
+        eq(cortexNodes.userId, userId),
+        eq(cortexNodes.path, path),
+        eq(cortexNodes.isDeleted, false),
+      ),
+    )
+    .limit(1);
+  return rows[0] ?? null;
+}
+
+/**
+ * Check if a (non-deleted) path exists for a user.
+ */
+export async function pathExists(
+  userId: string,
+  path: string,
+): Promise<boolean> {
+  const rows = await db
+    .select({ id: cortexNodes.id })
+    .from(cortexNodes)
+    .where(
+      and(
+        eq(cortexNodes.userId, userId),
+        eq(cortexNodes.path, path),
+        eq(cortexNodes.isDeleted, false),
+      ),
+    )
+    .limit(1);
+  return rows.length > 0;
+}
+
+/**
+ * List direct (non-deleted) children of a directory path.
+ */
+export async function listChildren(
+  userId: string,
+  dirPath: string,
+): Promise<CortexNode[]> {
+  const prefix = dirPath === "/" ? "/" : `${dirPath}/`;
+  const targetDepth = pathDepth(dirPath) + 1;
+
+  const rows = await db
+    .select()
+    .from(cortexNodes)
+    .where(
+      and(
+        eq(cortexNodes.userId, userId),
+        eq(cortexNodes.isDeleted, false),
+        dirPath === "/"
+          ? sql`true`
+          : sql`${cortexNodes.path} LIKE ${`${escapeLikePattern(prefix)}%`} ESCAPE ${"\\"}`,
+        // Filter to exact depth in SQL (count slashes = target depth)
+        sql`(LENGTH(${cortexNodes.path}) - LENGTH(REPLACE(${cortexNodes.path}, '/', ''))) = ${targetDepth}`,
+      ),
+    )
+    .orderBy(cortexNodes.sortOrder, cortexNodes.path);
+
+  return rows;
+}
+
+/** A bounded path-only listing for a missing edit target in a known folder. */
+export async function listChildFilePaths(
+  userId: string,
+  locale: CountryLanguage,
+  dirPath: string,
+  limit: number,
+): Promise<string[]> {
+  const prefix = dirPath === "/" ? "/" : `${dirPath}/`;
+  const targetDepth = pathDepth(dirPath) + 1;
+  const rows = await db
+    .select({ path: cortexNodes.path })
+    .from(cortexNodes)
+    .where(
+      and(
+        eq(cortexNodes.userId, userId),
+        eq(cortexNodes.isDeleted, false),
+        eq(cortexNodes.nodeType, CortexNodeType.FILE),
+        sql`${cortexNodes.path} LIKE ${`${escapeLikePattern(prefix)}%`} ESCAPE ${"\\"}`,
+        sql`(LENGTH(${cortexNodes.path}) - LENGTH(REPLACE(${cortexNodes.path}, '/', ''))) = ${targetDepth}`,
+      ),
+    )
+    .orderBy(cortexNodes.sortOrder, cortexNodes.path)
+    .limit(limit);
+  const paths = rows.map(({ path }) => path);
+  if (paths.length === limit) {
+    return paths;
+  }
+  const templates = await getVirtualTemplateEntries(userId, locale, dirPath);
+  const directTemplatePaths = templates
+    .filter(
+      (entry) =>
+        entry.nodeType === CortexNodeType.FILE &&
+        parentPath(entry.path) === dirPath,
+    )
+    .map(({ path }) => path);
+  return [...new Set([...paths, ...directTemplatePaths])].slice(0, limit);
+}
+
+/**
+ * Paths whose platform template the user removed. Deleting a virtual template
+ * (memory scaffold, document template, default document dir) leaves a
+ * tombstone row at its path; every template overlay skips those paths.
+ */
+export async function getRemovedTemplatePaths(
+  userId: string,
+): Promise<Set<string>> {
+  const rows = await db
+    .select({ path: cortexNodes.path })
+    .from(cortexNodes)
+    .where(
+      and(
+        eq(cortexNodes.userId, userId),
+        eq(cortexNodes.isDeleted, true),
+        sql`(${cortexNodes.path} LIKE ${`${MEMORIES_PREFIX}/%`} OR ${cortexNodes.path} LIKE ${`${DOCUMENTS_PREFIX}/%`})`,
+      ),
+    );
+  return new Set(rows.map((row) => row.path));
+}
+
+/** A platform template entry that is shown to the user but has no row yet. */
+export interface VirtualTemplateEntry {
+  path: string;
+  nodeType: CortexNodeTypeValue;
+  content: string | null;
+}
+
+/**
+ * Platform template entries at or under `path` that are still virtual for this
+ * user: neither written (live row) nor removed (tombstone). These are what
+ * list/read/tree show from templates, so delete and move act on the same set.
+ * Accepts canonical paths only.
+ */
+export async function getVirtualTemplateEntries(
+  userId: string,
+  locale: CountryLanguage,
+  path: string,
+  /** The open transaction, when the answer belongs to a change. */
+  reader: Pick<typeof db, "select"> = db,
+): Promise<VirtualTemplateEntry[]> {
+  if (getCanonicalWritablePrefix(path) === null) {
+    return [];
+  }
+  const { getAllTemplates, getDefaultDocumentDirs } =
+    await import("./seeds/templates");
+  const covers = (candidate: string): boolean =>
+    candidate === path || candidate.startsWith(`${path}/`);
+  const candidates: VirtualTemplateEntry[] = [
+    ...getDefaultDocumentDirs(locale)
+      .filter((dir) => covers(dir.path))
+      .map((dir) => ({
+        path: dir.path,
+        nodeType: CortexNodeType.DIR,
+        content: null,
+      })),
+    ...getAllTemplates(locale)
+      .filter((item) => covers(item.path))
+      .map((item) => ({
+        path: item.path,
+        nodeType: CortexNodeType.FILE,
+        content: item.content,
+      })),
+  ];
+  if (candidates.length === 0) {
+    return [];
+  }
+  const stored = await reader
+    .select({ path: cortexNodes.path })
+    .from(cortexNodes)
+    .where(
+      and(
+        eq(cortexNodes.userId, userId),
+        inArray(
+          cortexNodes.path,
+          candidates.map((entry) => entry.path),
+        ),
+      ),
+    );
+  const storedPaths = new Set(stored.map((row) => row.path));
+  return candidates.filter((entry) => !storedPaths.has(entry.path));
+}
+
+/**
+ * Canonicalize a filename for lenient lookup (case-insensitive, underscores
+ * and spaces treated like hyphens). Used only as a fallback when exact
+ * basename lookup finds nothing.
+ */
+export function normalizeLookupFileName(fileName: string): string {
+  return fileName.toLowerCase().replaceAll("_", "-").replaceAll(" ", "-");
+}
+
+function lenientLookupTargets(fileName: string): string[] {
+  const normalized = normalizeLookupFileName(fileName);
+  if (!fileName.includes(".")) {
+    return [normalized, `${normalized}.md`];
+  }
+  return [normalized];
+}
+
+/**
+ * Every file named `fileName` under the given native roots (canonical
+ * /memories, /documents): stored files plus platform templates that are
+ * still virtual for this user. Canonical paths, sorted. Lets a read that
+ * names only a filename find the one file it means, or list the candidates.
+ * Falls back to case-insensitive, hyphen/underscore-tolerant, and extensionless
+ * `.md` basename matching when no exact basename exists.
+ */
+export async function findFilesByName(
+  userId: string,
+  locale: CountryLanguage,
+  fileName: string,
+  roots: readonly string[],
+): Promise<string[]> {
+  if (!fileName || fileName.includes("/") || roots.length === 0) {
+    return [];
+  }
+  const suffix = `/${fileName}`;
+  const underRoots = (candidate: string): boolean =>
+    roots.some((root) => candidate.startsWith(`${root}/`));
+  const rootCondition = sql`(${sql.join(
+    roots.map(
+      (root) =>
+        sql`${cortexNodes.path} LIKE ${`${escapeLikePattern(root)}/%`} ESCAPE ${"\\"}`,
+    ),
+    sql` OR `,
+  )})`;
+  const stored = await db
+    .select({ path: cortexNodes.path })
+    .from(cortexNodes)
+    .where(
+      and(
+        eq(cortexNodes.userId, userId),
+        eq(cortexNodes.nodeType, CortexNodeType.FILE),
+        eq(cortexNodes.isDeleted, false),
+        sql`right(${cortexNodes.path}, ${suffix.length}) = ${suffix}`,
+        rootCondition,
+      ),
+    );
+  const found = new Set(stored.map((row) => row.path));
+  const { getAllTemplates } = await import("./seeds/templates");
+  const allTemplates = getAllTemplates(locale);
+  const addMatchingTemplates = async (
+    matcher: (path: string) => boolean,
+  ): Promise<void> => {
+    const templatePaths = allTemplates
+      .map((item) => item.path)
+      .filter((path) => matcher(path) && underRoots(path));
+    if (templatePaths.length === 0) {
+      return;
+    }
+    // A row at a template path (written, moved away or deleted) replaces it.
+    const rows = await db
+      .select({ path: cortexNodes.path })
+      .from(cortexNodes)
+      .where(
+        and(
+          eq(cortexNodes.userId, userId),
+          inArray(cortexNodes.path, templatePaths),
+        ),
+      );
+    const taken = new Set(rows.map((row) => row.path));
+    for (const path of templatePaths) {
+      if (!taken.has(path)) {
+        found.add(path);
+      }
+    }
+  };
+  await addMatchingTemplates((path) => path.endsWith(suffix));
+  if (found.size > 0) {
+    return [...found].toSorted();
+  }
+  // Lenient fallback: models often omit `.md`, mix `_`/`-`, or vary casing
+  // when referencing a Cortex file (prod Ns80LxqKzw0VPAtE / mgKf0V_hjsAFtC0C).
+  const targets = lenientLookupTargets(fileName);
+  const targetSet = new Set(targets);
+  const lenientStored = await db
+    .select({ path: cortexNodes.path })
+    .from(cortexNodes)
+    .where(
+      and(
+        eq(cortexNodes.userId, userId),
+        eq(cortexNodes.nodeType, CortexNodeType.FILE),
+        eq(cortexNodes.isDeleted, false),
+        sql`lower(replace(replace(regexp_replace(${cortexNodes.path}, '^.*/', ''), '_', '-'), ' ', '-')) IN (${sql.join(
+          targets.map((target) => sql`${target}`),
+          sql`, `,
+        )})`,
+        rootCondition,
+      ),
+    );
+  for (const row of lenientStored) {
+    found.add(row.path);
+  }
+  await addMatchingTemplates((path) =>
+    targetSet.has(normalizeLookupFileName(basename(path))),
+  );
+  return [...found].toSorted();
+}
+
+/**
+ * The file meant by an edit on a path that names none. Only a bare name, or a
+ * name right under the mount root, is a call by filename; a wrong folder
+ * deeper down gets the candidates, not a pick.
+ */
+export async function findEditTarget(
+  userId: string,
+  locale: CountryLanguage,
+  path: string,
+): Promise<{
+  target: string | null;
+  mountPrefix: string | null;
+  name: string;
+  roots: readonly string[];
+  candidates: string[];
+  byName: boolean;
+}> {
+  const mountPrefix = getMountPrefix(path, locale);
+  const roots =
+    mountPrefix === null
+      ? NATIVE_WRITABLE_PREFIXES
+      : NATIVE_WRITABLE_PREFIXES.filter((root) => root === mountPrefix);
+  const name = basename(path);
+  const candidates = await findFilesByName(userId, locale, name, roots);
+  const byName = parentPath(path) === (mountPrefix ?? "/");
+  const [only] = candidates;
+  return {
+    target:
+      only !== undefined &&
+      candidates.length === 1 &&
+      (byName || parentPath(only) === parentPath(path))
+        ? only
+        : null,
+    mountPrefix,
+    name,
+    roots,
+    candidates,
+    byName,
+  };
+}

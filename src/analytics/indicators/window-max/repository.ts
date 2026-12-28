@@ -1,0 +1,52 @@
+/**
+ * Vibe Sense - Window Maximum Compute
+ * Server-only pure computation. No DB access.
+ */
+
+import "server-only";
+
+import type { ResponseType } from "next-vibe/core/route/response.schema";
+import { success } from "next-vibe/core/route/response.schema";
+import { GraphResolution } from "next-vibe/dataflow/enum";
+import type { Resolution, TimeSeries } from "next-vibe/dataflow/shared/fields";
+
+export class WindowMaxIndicatorRepository {
+  /**
+   * Compute rolling window maximum over a fixed window size.
+   */
+  static computeWindowMax(points: TimeSeries, size: number): TimeSeries {
+    if (size <= 0 || points.length === 0) {
+      return points;
+    }
+    return points.map((point, i) => {
+      const start = Math.max(0, i - size + 1);
+      const window = points.slice(start, i + 1).map((p) => p.value);
+      return {
+        timestamp: point.timestamp,
+        value: Math.max(...window),
+      };
+    });
+  }
+
+  static handle(data: {
+    source: TimeSeries;
+    size: number;
+    resolution?: Resolution | null;
+    lookback?: number | null;
+  }): ResponseType<{
+    result: TimeSeries;
+    meta: { actualResolution: Resolution; lookbackUsed: number };
+  }> {
+    const result = WindowMaxIndicatorRepository.computeWindowMax(
+      data.source,
+      data.size,
+    );
+    return success({
+      result,
+      meta: {
+        actualResolution: data.resolution ?? GraphResolution.ONE_DAY,
+        lookbackUsed: data.lookback ?? 0,
+      },
+    });
+  }
+}

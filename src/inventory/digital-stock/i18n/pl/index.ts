@@ -1,0 +1,123 @@
+import type { translations as enTranslations } from "../en";
+
+export const translations: typeof enTranslations = {
+  category: "Magazyn",
+  tags: {
+    inventory: "magazyn",
+    digital: "zasoby cyfrowe",
+  },
+  get: {
+    title: "Zasoby cyfrowe",
+    titleShort: "Zasoby cyfrowe",
+    description:
+      "Sprawdź przedpłacone salda u dostawców i sprzedaż produktów cyfrowych tej firmy.",
+    empty: "Brak sald u dostawców i produktów cyfrowych",
+    success: "Wczytano zasoby cyfrowe",
+    back: "Wstecz",
+    pickCompany: "Wybierz firmę, aby zobaczyć jej zasoby cyfrowe.",
+    walletsSection: "Środki u dostawców",
+    walletsHint:
+      "Salda pochodzą z cogodzinnych odczytów u dostawców. Punkt zamówienia = próg alertu o niskim saldzie.",
+    movementsSection: "Ruchy w miesiącach",
+    movementsHint:
+      "Miesiące zmierzone sumują cogodzinne odczyty i kończą się na policzonym saldzie. Miesiące szacowane biorą doładowania z faktur i wyciągów bankowych. Pierwszy odczyt to inwentaryzacja: zużycie, którego nasz dziennik nie zapisał, rozkładamy na te miesiące według doładowań.",
+    allProviders: "Wszyscy dostawcy",
+    productsSection: "Produkty cyfrowe",
+    productsHint:
+      "Dane o sprzedaży pochodzą z faktur opłaconych w wybranym roku.",
+    productsEmpty: "W katalogu tej firmy nie ma produktów cyfrowych.",
+    tieHint:
+      "Jeśli doładowanie zostało ujęte w kosztach w chwili zapłaty, pozostałe środki mają charakter informacyjny.",
+    tieOk: "Konto przedpłat w księgach zgadza się ze środkami u dostawców.",
+    autoTopUp: "Automatyczne doładowanie",
+    retired: "Wycofany",
+    noValue: "Kredyty z planu, bez wartości pieniężnej",
+    creditsUnit: "kredyty",
+  },
+  fields: {
+    companyId: "Firma",
+    year: "Rok",
+    currency: "Waluta",
+    walletValue: "Środki łącznie",
+    prepaidLedgerBalance: "Przedpłaty w księgach",
+    unbookedPrepaid: "Różnica względem ksiąg",
+    lowCount: "Niskie lub puste",
+    wallets: "Konta",
+    movements: "Ruchy",
+    products: "Produkty",
+    provider: "Dostawca",
+    balance: "Saldo",
+    value: "Wartość",
+    reorderPoint: "Punkt zamówienia",
+    status: "Status",
+    lastReading: "Ostatni odczyt",
+    receipts: "Doładowania",
+    issues: "Zużycie",
+    month: "Miesiąc",
+    opening: "Stan początkowy",
+    adjustments: "Korekta inwentaryzacyjna",
+    closing: "Stan końcowy",
+    closingValue: "Wartość na koniec",
+    basis: "Źródło",
+    product: "Produkt",
+    sku: "SKU",
+    interval: "Rozliczenie",
+    prices: "Ceny",
+    unitsSold: "Sprzedane",
+    revenue: "Zafakturowano",
+    lastSold: "Ostatnia sprzedaż",
+  },
+  status: {
+    ok: "Dostępne",
+    low: "Niskie",
+    out: "Puste",
+    unknown: "Brak odczytu",
+  },
+  basis: {
+    measured: "Zmierzone",
+    estimated: "Szacowane",
+  },
+  interval: {
+    MONTHLY: "Miesięcznie",
+    YEARLY: "Rocznie",
+    oneTime: "Jednorazowo",
+  },
+  errors: {
+    validation: {
+      title: "Błędne dane",
+      description: "Sprawdź firmę i rok.",
+    },
+    unauthorized: {
+      title: "Wymagane logowanie",
+      description: "Zaloguj się, aby zobaczyć zasoby cyfrowe.",
+    },
+    forbidden: {
+      title: "Brak dostępu",
+      description: "Nie możesz oglądać zapasów tej firmy.",
+    },
+    notFound: {
+      title: "Nie znaleziono",
+      description: "Ta firma nie istnieje albo jest nieaktywna.",
+    },
+    conflict: {
+      title: "Konflikt",
+      description: "Dane się zmieniły, wczytaj ponownie.",
+    },
+    server: {
+      title: "Błąd serwera",
+      description: "Nie udało się wyliczyć zasobów cyfrowych.",
+    },
+    network: {
+      title: "Błąd sieci",
+      description: "Zapytanie nie dotarło do serwera.",
+    },
+    unknown: {
+      title: "Nieznany błąd",
+      description: "Coś poszło nie tak.",
+    },
+    unsavedChanges: {
+      title: "Niezapisane zmiany",
+      description: "Najpierw zapisz albo odrzuć zmiany.",
+    },
+  },
+};

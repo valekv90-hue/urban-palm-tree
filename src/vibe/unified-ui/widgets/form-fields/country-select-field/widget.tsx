@@ -1,0 +1,137 @@
+/**
+ * Country Select Field Widget - Platform-agnostic React implementation
+ */
+
+"use client";
+
+import { Button } from "next-vibe/ui/components/button";
+import { Div } from "next-vibe/ui/components/div";
+import { FormField } from "next-vibe/ui/components/form/form";
+import { X } from "next-vibe/ui/components/icons/X";
+import type { JSX } from "react";
+import { useMemo } from "react";
+
+import type { CreateApiEndpointAny } from "../../../../core/definition/endpoint-base";
+import type { ReactFormFieldProps } from "../../../_shared/react-types";
+import type { StringWidgetSchema } from "../../../_shared/schema-constraints";
+import type { FieldUsageConfig } from "../../../_shared/types";
+import {
+  useWidgetDisabled,
+  useWidgetForm,
+  useWidgetLocale,
+  useWidgetTranslation,
+} from "../../../_shared/use-widget-context";
+import { scopedTranslation as unifiedInterfaceScopedTranslation } from "../../../hooks/i18n";
+import { getTheme } from "../_shared/constants";
+import {
+  buildIsoCountryOptions,
+  CountryCombobox,
+} from "../_shared/country-combobox";
+import { FieldFrame } from "../_shared/field-frame";
+import { getFieldStyleClassName } from "../_shared/styling";
+import { getFieldValidationState } from "../_shared/validation";
+import type { CountrySelectFieldWidgetConfig } from "./types";
+
+export function CountrySelectFieldWidget<
+  TEndpoint extends CreateApiEndpointAny,
+  TKey extends (TEndpoint extends CreateApiEndpointAny
+    ? TEndpoint["scopedTranslation"]["ScopedTranslationKey"]
+    : never),
+  TSchema extends StringWidgetSchema,
+  TUsage extends FieldUsageConfig,
+>({
+  field,
+  fieldName,
+}: ReactFormFieldProps<
+  TEndpoint,
+  TUsage,
+  CountrySelectFieldWidgetConfig<TKey, TSchema, TUsage>
+>): JSX.Element {
+  const t = useWidgetTranslation<TEndpoint>();
+  const locale = useWidgetLocale();
+  const form = useWidgetForm();
+  const isDisabled = useWidgetDisabled();
+
+  const { t: widgetT } = unifiedInterfaceScopedTranslation.scopedT(locale);
+  const countryOptions = useMemo(
+    () => buildIsoCountryOptions(locale),
+    [locale],
+  );
+
+  if (!form || !fieldName) {
+    return <Div>{widgetT("widgets.formField.requiresContext")}</Div>;
+  }
+  const theme = getTheme(field.theme);
+  const isRequired = !field.schema.isOptional();
+  const canClear = !isRequired && field.schema.safeParse("").success;
+
+  return (
+    <FormField
+      control={form.control}
+      name={fieldName}
+      render={({ field: formField, fieldState }) => {
+        const validationState = getFieldValidationState(
+          formField.value,
+          fieldState.error,
+          isRequired,
+        );
+        const styleClassName = getFieldStyleClassName(validationState, theme);
+
+        return (
+          <FieldFrame
+            label={field.label ? t(field.label) : undefined}
+            description={
+              field.description ? t(field.description) : undefined
+            }
+            required={isRequired}
+            theme={theme}
+            styles={styleClassName}
+            className={field.className}
+            t={t}
+          >
+            {() => (
+              <Div className="flex items-center gap-2">
+                <Div className="min-w-0 flex-1">
+                  <CountryCombobox
+                    locale={locale}
+                    options={countryOptions}
+                    value={
+                      formField.value !== undefined && formField.value !== null
+                        ? String(formField.value)
+                        : undefined
+                    }
+                    onChange={(value) => formField.onChange(value)}
+                    placeholder={
+                      field.placeholder ? t(field.placeholder) : undefined
+                    }
+                    disabled={isDisabled || field.disabled || field.readonly}
+                    name={formField.name}
+                    triggerRef={formField.ref}
+                    className={styleClassName.inputClassName}
+                    useFormControl
+                  />
+                </Div>
+                {canClear && formField.value && field.label && (
+                  <Button
+                    type="button"
+                    size="icon"
+                    variant="ghost"
+                    disabled={isDisabled || field.disabled || field.readonly}
+                    aria-label={widgetT("widgets.formFields.entityPicker.clear", {
+                      label: t(field.label),
+                    })}
+                    onClick={() => formField.onChange("")}
+                  >
+                    <X className="size-4" aria-hidden="true" />
+                  </Button>
+                )}
+              </Div>
+            )}
+          </FieldFrame>
+        );
+      }}
+    />
+  );
+}
+
+export default CountrySelectFieldWidget;

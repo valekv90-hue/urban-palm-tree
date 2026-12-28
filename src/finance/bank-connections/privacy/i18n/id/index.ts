@@ -1,0 +1,105 @@
+import type { translations as enTranslations } from "../en";
+
+export const translations: typeof enTranslations = {
+  decisionHelp:
+    "Tentukan apakah transaksi itu untuk usaha atau keperluan pribadi langsung pada barisnya.",
+  openInbox: "Pisahkan transaksi usaha dan pribadi",
+  title: "Privasi rekening bank",
+  description: "Pilah transaksi pribadi dan bisnis sebelum masuk ke pembukuan.",
+  connection: "Koneksi bank",
+  empty: "Tidak ada transaksi yang perlu diperiksa pada koneksi ini.",
+  selectConnection: "Pilih koneksi bank untuk melihat pengaturan privasinya.",
+  policy: "Pengaturan privasi",
+  policyDescription:
+    "Tentukan transaksi bank mana yang boleh masuk ke pembukuan.",
+  mode: "Mode",
+  retention: "Masa simpan (hari)",
+  rules: "Aturan",
+  rulesUsed: "{{count}} dari {{max}} aturan terpakai",
+  rulesSearch: "Cari aturan",
+  rulesPrevious: "Sebelumnya",
+  rulesNext: "Berikutnya",
+  rulesPage: "Halaman {{page}} dari {{pages}}",
+  suggestions: "Saran pemasok",
+  inbox: "Transaksi untuk diperiksa",
+  decision: "Keputusan untuk transaksi ini",
+  decisionDescription:
+    "Pilih Bisnis untuk mengimpor transaksi, atau Pribadi untuk menghapus rinciannya.",
+  operation: "Tindakan aturan",
+  ruleField: "Kolom yang dicocokkan",
+  ruleMatch: "Jenis pencocokan",
+  literal: "Teks yang dicari",
+  outcome: "Hasil",
+  ruleSupplier: "Pemasok untuk perhitungan total (opsional)",
+  chooseSupplier: "Pilih pemasok",
+  clearSupplier: "Hapus pilihan pemasok",
+  identity: "Identitas transaksi",
+  always: "Selalu terapkan keputusan ini untuk pihak yang sama",
+  apply: "Terapkan",
+  saved: "Tersimpan",
+  ruleSaved: "Aturan tersimpan",
+  ruleFailed: "Keputusan transaksi tersimpan. Aturannya gagal disimpan.",
+  addSuggestion: "Tambahkan sebagai aturan bisnis",
+  editPolicy: "Ubah pengaturan privasi",
+  editRule: "Tambah atau ubah aturan",
+  approving: "Menunggu impor ke pembukuan",
+  privateAction: "Pribadi",
+  businessAction: "Bisnis",
+  expires: "Kedaluwarsa pada {{date}}",
+  businessExplanation:
+    "Dalam mode khusus bisnis, transaksi baru yang tidak cocok dengan aturan langsung masuk ke pembukuan.",
+  privateExplanation:
+    "Mode rekening pribadi tidak mencatat saldo bank bisnis: transaksi bisnis yang disetujui dibukukan langsung sebagai setoran atau prive pemilik.",
+  modes: {
+    mixed: "Rekening campuran",
+    business: "Rekening khusus bisnis",
+    private: "Rekening pribadi (setoran/prive)",
+  },
+  outcomes: {
+    business: "Bisnis",
+    private: "Pribadi",
+  },
+  ruleFields: {
+    counterparty: "Pihak lawan transaksi",
+    iban: "IBAN",
+    description: "Deskripsi",
+  },
+  matches: {
+    equals: "Sama persis",
+    contains: "Memuat teks",
+    startsWith: "Diawali dengan",
+  },
+  operations: {
+    policy: "Ubah pengaturan",
+    set: "Tambah atau ganti aturan",
+    remove: "Hapus aturan",
+  },
+  errors: {
+    rulesFull:
+      "Koneksi ini sudah punya {{max}} aturan. Hapus aturan yang tidak lagi dipakai, lalu tambahkan yang baru.",
+    forbidden: "Koneksi bank ini bukan milik Anda.",
+    invalid: "Periksa isian lalu coba lagi.",
+    conflict:
+      "Transaksi ini sudah berubah atau masa berlaku buktinya telah habis.",
+    unavailable: "Proses pengaturan privasi bank gagal diselesaikan.",
+    import: "Transaksi yang disetujui gagal diimpor.",
+  },
+  firstSetupHint:
+    "Filter privasi aktif. Transaksi yang sesuai aturan bisnis Anda masuk ke buku besar. Yang tidak dikenal menunggu 30 hari di kotak periksa, yang pribadi dihapus.",
+  ruleLiteral: "Kenali dari",
+  ruleLiteralHint:
+    "Pendekkan ke bagian yang selalu muncul, misalnya UAI pada pembayaran kartu.",
+  autoMatched: "Cocok dengan tagihan",
+  progress: "{{done}} dari {{total}} sudah dipilah",
+  sentToBooks: "{{name}} masuk pembukuan",
+  keptPrivate: "{{name}} tetap pribadi, detail dihapus",
+  matchedBill: "cocok dengan tagihan",
+  inboxDone: "Tidak ada yang perlu diperiksa",
+  inboxDoneHint:
+    "Transaksi baru yang tidak dikenal masuk ke sini setelah setiap impor dan tersimpan 30 hari.",
+  unnamed: "Transaksi bank",
+  remember: "Ingat untuk berikutnya",
+  supplierSuggested: "Disarankan dari teks bank.",
+  laterAction: "Nanti",
+  upNext: "Berikutnya ({{count}})",
+};

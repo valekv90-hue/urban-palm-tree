@@ -1,0 +1,14 @@
+{
+  "url": "https://openrouter.ai/api/v1/images",
+  "method": "POST",
+  "headers": {
+    "Authorization": "[redacted]",
+    "Content-Type": "application/json",
+    "HTTP-Referer": "https://unbottled.ai",
+    "X-Title": "Unbottled AI"
+  },
+  "body": {
+    "model": "recraft/recraft-v4.1-flash-v2",
+    "prompt": "A small red circle on a white background"
+  }
+}

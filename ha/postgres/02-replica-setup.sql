@@ -1,0 +1,32 @@
+-- Run on SERVER 2's SHARED prod-postgres container.
+-- Creates a SEPARATE `app_replica` database (the co-hosted site's `postgres` DB is
+-- never touched) and subscribes it to Server 1's publication.
+--
+-- This script runs in TWO connections (setup-replication.sh handles it):
+--   A) connected to `postgres` (maintenance DB) to CREATE DATABASE app_replica
+--   B) connected to `app_replica` to load the schema + CREATE SUBSCRIPTION
+--
+-- ── Connection A (maintenance DB) ──────────────────────────────────────────
+-- CREATE DATABASE cannot run inside a DO block / transaction, so the shell
+-- driver guards it with: SELECT 'exists' FROM pg_database WHERE datname='app_replica'
+-- and only runs CREATE DATABASE app_replica; when absent.
+
+-- ── Connection B (database `app_replica`) ─────────────────────────────────────
+-- The schema is loaded FIRST (pg_dump --schema-only from Server 1) so the
+-- subscription has tables to copy into. Then:
+--
+-- CREATE SUBSCRIPTION app_sub
+--   CONNECTION 'host=192.0.2.1 port=5432 dbname=postgres user=app_repl password=... sslmode=disable'
+--   PUBLICATION app_pub
+--   WITH (copy_data = true, create_slot = true, slot_name = 'app_sub_slot',
+--         streaming = on, synchronous_commit = off);
+--
+-- copy_data=true performs the INITIAL snapshot (~1.2 GB) then streams changes.
+-- sslmode=disable is fine: the link is already encrypted by WireGuard.
+-- The real statement (with the injected password) is issued by setup-replication.sh.
+
+-- Verify after setup:
+--   \dRs+ app_sub            -- subscription status
+--   SELECT * FROM pg_stat_subscription;
+--   SELECT srsubid, srrelid::regclass, srsubstate  -- 'r' = ready (streaming)
+--     FROM pg_subscription_rel;

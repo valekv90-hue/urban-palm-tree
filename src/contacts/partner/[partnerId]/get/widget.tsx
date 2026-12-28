@@ -1,0 +1,963 @@
+"use client";
+
+import { stableIntlLocale } from "next-vibe/core/i18n/core/language-utils";
+import { Button } from "next-vibe/ui/components/button";
+import { Div } from "next-vibe/ui/components/div";
+import { Archive } from "next-vibe/ui/components/icons/Archive";
+import { ChevronLeft } from "next-vibe/ui/components/icons/ChevronLeft";
+import { FileText } from "next-vibe/ui/components/icons/FileText";
+import { Pencil } from "next-vibe/ui/components/icons/Pencil";
+import { RotateCcw } from "next-vibe/ui/components/icons/RotateCcw";
+import { UserPlus } from "next-vibe/ui/components/icons/UserPlus";
+import { ExternalLink } from "next-vibe/ui/components/link";
+import { ListItem } from "next-vibe/ui/components/list-item";
+import { ResultBanner } from "next-vibe/ui/components/result-banner";
+import { SectionGroup } from "next-vibe/ui/components/section-group";
+import { Span } from "next-vibe/ui/components/span";
+import { StatusPill } from "next-vibe/ui/components/status-pill";
+import {
+  Tabs,
+  TabsContent,
+  TabsList,
+  TabsTrigger,
+} from "next-vibe/ui/components/tabs";
+import {
+  type AdminRecordAction,
+  AdminRecordDetail,
+  type AdminRecordFact,
+} from "next-vibe/unified-ui/_shared/admin-record-detail";
+import {
+  formatDocDate,
+  formatMoney,
+} from "next-vibe/unified-ui/_shared/format-money";
+import {
+  useWidgetEndpointMutations,
+  useWidgetForm,
+  useWidgetIsInteractive,
+  useWidgetLocale,
+  useWidgetLogger,
+  useWidgetNavigation,
+  useWidgetResponse,
+  useWidgetTranslation,
+  useWidgetUser,
+  useWidgetValue,
+} from "next-vibe/unified-ui/_shared/use-widget-context";
+import { useEndpoint } from "next-vibe/unified-ui/hooks/use-endpoint";
+import {
+  RecordChatter,
+  type RecordChatterEvent,
+} from "next-vibe/unified-ui/templates/record/chatter";
+import { EntityPickerFieldWidget } from "next-vibe/unified-ui/widgets/form-fields/entity-picker-field/widget";
+import { SubmitButtonWidget } from "next-vibe/unified-ui/widgets/interactive/submit-button/widget";
+import { type JSX, useMemo } from "react";
+import { z } from "zod";
+
+import { CustomFieldEntity } from "@/companies/custom-fields/enum";
+import { RecordCustomFieldsPanel } from "@/companies/custom-fields/values/widget";
+import { ContactTicketActivity } from "@/contact/tickets/admin/list/widget";
+import { supportTicketEvents } from "@/crm/shared/support-ticket-events";
+import { RecordAttachmentsPanel } from "@/documents/attachment/list/widget";
+import { AttachmentRecordType } from "@/documents/enum";
+import { scopedTranslation as invoiceTranslation } from "@/payment/invoice/[invoiceId]/get/i18n";
+import { scopedTranslation as salesTranslation } from "@/sales/i18n";
+
+import archiveDefinition from "../archive/definition";
+import type definition from "./definition";
+
+function EmptyLine({ text }: { text: string }): JSX.Element {
+  return <Span className="text-sm text-muted-foreground">{text}</Span>;
+}
+
+export function PartnerGetWidget({
+  field,
+}: {
+  field: (typeof definition.GET)["fields"];
+}): JSX.Element {
+  const result = useWidgetValue<typeof definition.GET>();
+  const navigation = useWidgetNavigation();
+  const t = useWidgetTranslation<typeof definition.GET>();
+  const locale = useWidgetLocale();
+  const interactive = useWidgetIsInteractive();
+  const { t: salesT } = salesTranslation.scopedT(locale);
+  const { t: invoiceT } = invoiceTranslation.scopedT(locale);
+  const response = useWidgetResponse();
+  const read = useWidgetEndpointMutations()?.read;
+  const logger = useWidgetLogger();
+  const user = useWidgetUser();
+  const form = useWidgetForm<typeof definition.GET>();
+  const requestedId = form?.watch("partnerId");
+  const partnerId = result?.id ?? "";
+  const supportTickets = result?.supportTickets ?? [];
+
+  const archiveOptions = useMemo(
+    () => ({ create: { urlPathParams: { partnerId } } }),
+    [partnerId],
+  );
+  const archive = useEndpoint(
+    archiveDefinition,
+    archiveOptions,
+    logger,
+    user,
+  ).create;
+  const archiveFailed = archive?.response?.success === false;
+  const isActive = archive?.response?.success
+    ? archive.response.data.partner.isActive
+    : result?.isActive === true;
+
+  const back = (): void => {
+    if (navigation.canGoBack) {
+      navigation.pop();
+      return;
+    }
+    void import("../../list/definition").then((mod) =>
+      navigation.push(mod.default.GET, {
+        data: { companyId: result?.companyId },
+      }),
+    );
+  };
+  const backButton = interactive && (
+    <Button
+      type="button"
+      size="sm"
+      variant="ghost"
+      className="-ml-2 gap-1.5 self-start"
+      onClick={back}
+    >
+      <ChevronLeft className="size-4" aria-hidden="true" />
+      {t("widget.allContacts")}
+    </Button>
+  );
+
+  const edit = (): void => {
+    if (!result) {
+      return;
+    }
+    void import("../update/definition").then((mod) =>
+      navigation.push(mod.default.PATCH, {
+        urlPathParams: { partnerId: result.id },
+        popNavigationOnSuccess: 1,
+      }),
+    );
+  };
+  const addChild = (): void => {
+    if (!result) {
+      return;
+    }
+    void import("../../create/definition").then((mod) =>
+      navigation.push(mod.default.POST, {
+        data: { companyId: result.companyId, parentId: result.id },
+        popNavigationOnSuccess: 1,
+        onSuccessCallback: () => void read?.refetch(),
+      }),
+    );
+  };
+  const openChild = (childId: string): void => {
+    void import("./definition").then((mod) =>
+      navigation.push(mod.default.GET, {
+        urlPathParams: { partnerId: childId },
+      }),
+    );
+  };
+  const toggleArchive = (): void => {
+    if (!archive || !result) {
+      return;
+    }
+    void (async (): Promise<void> => {
+      archive.setValue("restore", !isActive);
+      if (await archive.submitForm()) {
+        await read?.refetch();
+      }
+    })();
+  };
+  const openInvoices = (): void => {
+    if (!result) {
+      return;
+    }
+    void import("@/payment/invoice/list/definition").then((mod) =>
+      navigation.push(mod.default.GET, {
+        data: { companyId: result.companyId, partnerId: result.id },
+      }),
+    );
+  };
+  const openSupplierSettings = (): void => {
+    const vendorId = result?.vendorId;
+    if (!vendorId) {
+      return;
+    }
+    void import("@/purchasing/vendor/[vendorId]/get/definition").then((mod) =>
+      navigation.push(mod.default.GET, { urlPathParams: { vendorId } }),
+    );
+  };
+  const openQuotes = (): void => {
+    if (!result) {
+      return;
+    }
+    void import("@/payment/estimate/list/definition").then((mod) =>
+      navigation.push(mod.default.GET, {
+        data: { companyId: result.companyId, partnerId: result.id },
+      }),
+    );
+  };
+
+  const openBills = (): void => {
+    if (!result) {
+      return;
+    }
+    void import("@/payment/bill/list/definition").then((mod) =>
+      navigation.push(mod.default.GET, {
+        data: { companyId: result.companyId, search: result.name },
+      }),
+    );
+  };
+  const newInvoice = (): void => {
+    if (!result) {
+      return;
+    }
+    void import("@/payment/invoice/create/definition").then((mod) =>
+      navigation.push(mod.default.POST, {
+        data: { companyId: result.companyId, partnerId: result.id },
+      }),
+    );
+  };
+  const newQuote = (): void => {
+    if (!result) {
+      return;
+    }
+    void import("@/payment/estimate/create/definition").then((mod) =>
+      navigation.push(mod.default.POST, {
+        data: { companyId: result.companyId, partnerId: result.id },
+      }),
+    );
+  };
+  const newOrder = (): void => {
+    if (!result) {
+      return;
+    }
+    void import("@/sales/order/create/definition").then((mod) =>
+      navigation.push(mod.default.POST, {
+        data: { companyId: result.companyId, partnerId: result.id },
+      }),
+    );
+  };
+  const newBill = (): void => {
+    const vendorId = result?.vendorId;
+    if (!result || !vendorId) {
+      return;
+    }
+    void import("@/payment/bill/create/definition").then((mod) =>
+      navigation.push(mod.default.POST, {
+        data: { companyId: result.companyId, vendorId },
+      }),
+    );
+  };
+
+  const openOrders = (): void => {
+    if (!result) {
+      return;
+    }
+    void import("@/sales/order/list/definition").then(
+      ({ default: orders }): void =>
+        navigation.push(orders.GET, {
+          data: { companyId: result.companyId, partnerId: result.id },
+        }),
+    );
+  };
+  const openOrder = (orderId: string): void => {
+    void import("@/sales/order/[orderId]/get/definition").then(
+      ({ default: order }): void =>
+        navigation.push(order.GET, { urlPathParams: { orderId } }),
+    );
+  };
+  const openInvoice = (invoiceId: string): void => {
+    void import("@/payment/invoice/[invoiceId]/get/definition").then(
+      ({ default: invoice }): void =>
+        navigation.push(invoice.GET, { urlPathParams: { invoiceId } }),
+    );
+  };
+  const openRequest = (opportunityId: string): void => {
+    void import("@/crm/opportunity/[opportunityId]/get/definition").then(
+      ({ default: request }): void =>
+        navigation.push(request.GET, { urlPathParams: { opportunityId } }),
+    );
+  };
+  const workspace = result?.workspace;
+  const nextInvoice = workspace?.invoices.find(
+    (invoice): boolean => invoice.overdue,
+  );
+  const number = new Intl.NumberFormat(stableIntlLocale(locale));
+  const orderRows = workspace?.orders.map((order): JSX.Element => (
+    <ListItem
+      key={order.id}
+      title={order.number}
+      subtitle={salesT(order.status)}
+      meta={formatMoney(order.amount, order.currency, locale)}
+      onClick={interactive ? () => openOrder(order.id) : undefined}
+    />
+  ));
+  const invoiceRows = workspace?.invoices.map((invoice): JSX.Element => (
+    <ListItem
+      key={invoice.id}
+      title={invoice.number}
+      subtitle={
+        invoice.dueDate
+          ? formatDocDate(invoice.dueDate, locale)
+          : formatDocDate(invoice.createdAt, locale)
+      }
+      badges={
+        invoice.overdue ? (
+          <StatusPill status={invoiceT("widget.overdue")} variant="danger" />
+        ) : undefined
+      }
+      meta={formatMoney(
+        invoice.openAmount || invoice.amount,
+        invoice.currency,
+        locale,
+      )}
+      onClick={interactive ? () => openInvoice(invoice.id) : undefined}
+    />
+  ));
+  const mailRows = workspace?.mail.map((entry): JSX.Element => (
+    <ListItem
+      key={entry.id}
+      title={entry.subject}
+      subtitle={formatDocDate(entry.sentAt, locale)}
+      badges={
+        <StatusPill
+          status={t(entry.sent ? "widget.mailSent" : "widget.mailFailed")}
+          variant={entry.sent ? "success" : "danger"}
+        />
+      }
+      onClick={interactive ? () => openInvoice(entry.invoiceId) : undefined}
+    />
+  ));
+
+  const nameOf = (code: string, type: "region" | "language"): string =>
+    (type === "region" ? /^[A-Z]{2}$/u : /^[a-z]{2,3}(-[A-Za-z]{2,4})*$/u).test(
+      code,
+    )
+      ? (new Intl.DisplayNames([stableIntlLocale(locale)], { type }).of(code) ??
+        code)
+      : code;
+  const address = result
+    ? [
+        result.addressLine1,
+        result.addressLine2,
+        [result.postalCode, result.city, result.region]
+          .filter(Boolean)
+          .join(" "),
+        result.country ? nameOf(result.country, "region") : null,
+      ]
+        .filter(Boolean)
+        .join(", ")
+    : "";
+  const terms = (days: number | null): string | undefined =>
+    days === null
+      ? undefined
+      : days === 0
+        ? t("widget.dueOnReceipt")
+        : t("widget.netDays", {
+            days: days.toLocaleString(stableIntlLocale(locale)),
+          });
+
+  const facts: AdminRecordFact[] = result
+    ? [
+        {
+          key: "parent",
+          label: t("response.parentName"),
+          value: result.parentName ?? undefined,
+        },
+        {
+          key: "type",
+          label: t("fields.addressType.label"),
+          value: result.parentId ? t(result.addressType) : undefined,
+        },
+        {
+          key: "jobTitle",
+          label: t("fields.jobTitle.label"),
+          value: result.jobTitle ?? undefined,
+        },
+        {
+          key: "email",
+          label: t("fields.email.label"),
+          value: result.email ?? undefined,
+        },
+        {
+          key: "phone",
+          label: t("fields.phone.label"),
+          value: result.phone ?? undefined,
+        },
+        {
+          key: "address",
+          label: t("widget.address"),
+          value: address || undefined,
+          className: "@sm:col-span-2",
+        },
+        {
+          key: "vat",
+          label: t("fields.vatNumber.label"),
+          value: result.vatNumber ?? undefined,
+        },
+        {
+          key: "tax",
+          label: t("fields.taxId.label"),
+          value: result.taxId ?? undefined,
+        },
+        {
+          key: "register",
+          label: t("fields.registrationNumber.label"),
+          value: result.registrationNumber ?? undefined,
+        },
+        {
+          key: "customerTerms",
+          label: t("fields.customerPaymentTermsDays.label"),
+          value: terms(result.customerPaymentTermsDays),
+        },
+        {
+          key: "vendorTerms",
+          label: t("fields.vendorPaymentTermsDays.label"),
+          value: terms(result.vendorPaymentTermsDays),
+        },
+        {
+          key: "pricelist",
+          label: t("fields.pricelistId.label"),
+          value: result.pricelistName ?? undefined,
+        },
+        {
+          key: "customerPaymentTerms",
+          label: t("fields.customerPaymentTermsId.label"),
+          value: result.customerPaymentTermsName ?? undefined,
+        },
+        {
+          key: "vendorPaymentTerms",
+          label: t("fields.vendorPaymentTermsId.label"),
+          value: result.vendorPaymentTermsName ?? undefined,
+        },
+        {
+          key: "currency",
+          label: t("fields.defaultCurrency.label"),
+          value: result.defaultCurrency ?? undefined,
+        },
+        {
+          key: "iban",
+          label: t("fields.iban.label"),
+          value: result.iban
+            ? [result.iban, result.bic].filter(Boolean).join(" · ")
+            : undefined,
+        },
+        {
+          key: "website",
+          label: t("fields.website.label"),
+          value: result.website ?? undefined,
+        },
+        {
+          key: "language",
+          label: t("fields.language.label"),
+          value: result.language
+            ? nameOf(result.language, "language")
+            : undefined,
+        },
+        {
+          key: "tags",
+          label: t("fields.tags.label"),
+          value: result.tags.length > 0 ? result.tags.join(", ") : undefined,
+        },
+        {
+          key: "notes",
+          label: t("fields.notes.label"),
+          value: result.notes ?? undefined,
+          className: "@sm:col-span-2 @lg:col-span-3",
+        },
+      ].filter((fact) => fact.value !== undefined && fact.value !== "")
+    : [];
+
+  if (
+    !result &&
+    response?.success !== false &&
+    !z.uuid().safeParse(requestedId).success
+  ) {
+    return (
+      <AdminRecordDetail title={t("get.titleShort")} backButton={backButton}>
+        <EntityPickerFieldWidget
+          fieldName="partnerId"
+          field={field.children.partnerId}
+        />
+        <SubmitButtonWidget<typeof definition.GET>
+          field={{ text: "widget.select" }}
+        />
+      </AdminRecordDetail>
+    );
+  }
+
+  const roles = result
+    ? [
+        result.isCustomer ? t("widget.customerBadge") : null,
+        result.isVendor ? t("widget.vendorBadge") : null,
+      ]
+        .filter(Boolean)
+        .join(" · ")
+    : "";
+  const canEdit = interactive && result?.canEdit === true;
+  const sells =
+    canEdit && !result.parentId && (result.isCustomer || !result.isVendor);
+  const secondaryActions: AdminRecordAction[] = [
+    ...(sells
+      ? [
+          {
+            key: "invoice",
+            label: t("widget.newInvoice"),
+            icon: <FileText className="size-4" aria-hidden="true" />,
+            onClick: newInvoice,
+          },
+        ]
+      : []),
+    ...(canEdit && !result.parentId
+      ? [
+          {
+            key: "child",
+            label: t("widget.addPerson"),
+            icon: <UserPlus className="size-4" aria-hidden="true" />,
+            onClick: addChild,
+          },
+        ]
+      : []),
+  ];
+  const documents = result
+    ? [
+        {
+          key: "quotes",
+          label: t("widget.quotes"),
+          count: result.quoteCount,
+          shown: result.isCustomer || !result.isVendor || result.quoteCount > 0,
+          open: openQuotes,
+          add: sells
+            ? { label: t("widget.newQuote"), run: newQuote }
+            : undefined,
+        },
+        {
+          key: "orders",
+          label: t("widget.orders"),
+          count: workspace?.orderCount ?? 0,
+          shown:
+            workspace !== undefined &&
+            workspace !== null &&
+            (result.isCustomer || !result.isVendor || workspace.orderCount > 0),
+          open: openOrders,
+          add: sells
+            ? { label: t("widget.newOrder"), run: newOrder }
+            : undefined,
+        },
+        {
+          key: "invoices",
+          label: t("widget.invoices"),
+          count: result.invoiceCount,
+          shown:
+            result.isCustomer || !result.isVendor || result.invoiceCount > 0,
+          open: openInvoices,
+          add: sells
+            ? { label: t("widget.newInvoice"), run: newInvoice }
+            : undefined,
+        },
+        {
+          key: "bills",
+          label: t("widget.bills"),
+          count: result.billCount,
+          shown: result.isVendor || result.billCount > 0,
+          open: openBills,
+          add:
+            canEdit && result.vendorId
+              ? { label: t("widget.newBill"), run: newBill }
+              : undefined,
+        },
+      ].filter((row) => row.shown)
+    : [];
+  const hasHistory =
+    (workspace?.orderCount ?? 0) > 0 || (result?.invoiceCount ?? 0) > 0;
+
+  return (
+    <AdminRecordDetail
+      title={result?.name ?? t("get.titleShort")}
+      subtitle={
+        result
+          ? [result.code, roles, result.companyName]
+              .filter(Boolean)
+              .join(" · ") || undefined
+          : undefined
+      }
+      status={
+        result
+          ? {
+              status: isActive ? "active" : "inactive",
+              label: isActive
+                ? t("widget.activeBadge")
+                : t("widget.archivedBadge"),
+              variant: isActive ? "success" : "muted",
+            }
+          : undefined
+      }
+      backButton={backButton}
+      primaryAction={
+        interactive && result?.canEdit
+          ? {
+              key: "edit",
+              label: t("widget.edit"),
+              icon: <Pencil className="size-4" aria-hidden="true" />,
+              onClick: edit,
+            }
+          : undefined
+      }
+      summary={
+        workspace && hasHistory
+          ? [
+              {
+                key: "balance",
+                label: t("widget.openBalance"),
+                value: workspace.openByCurrency.length
+                  ? workspace.openByCurrency
+                      .map((row) =>
+                        formatMoney(row.amount, row.currency, locale),
+                      )
+                      .join(" · ")
+                  : t("widget.noOpenBalance"),
+              },
+              {
+                key: "orders",
+                label: t("widget.orders"),
+                value: number.format(workspace.orderCount),
+              },
+              {
+                key: "invoices",
+                label: t("widget.invoices"),
+                value: number.format(result?.invoiceCount ?? 0),
+              },
+            ]
+          : undefined
+      }
+      nextAction={
+        interactive && nextInvoice
+          ? {
+              key: "overdue",
+              label: t("widget.reviewInvoice"),
+              detail: invoiceT("widget.recordDue", {
+                amount: formatMoney(
+                  nextInvoice.openAmount,
+                  nextInvoice.currency,
+                  locale,
+                ),
+              }),
+              onClick: () => openInvoice(nextInvoice.id),
+            }
+          : undefined
+      }
+      timeline={
+        workspace ? (
+          <RecordChatter
+            locale={locale}
+            events={[
+              ...workspace.orders.map((order): RecordChatterEvent => ({
+                id: order.id,
+                label: order.number,
+                date: new Date(order.createdAt),
+                detail: salesT(order.status),
+              })),
+              ...workspace.invoices.map((invoice): RecordChatterEvent => ({
+                id: invoice.id,
+                label: invoice.number,
+                date: new Date(invoice.createdAt),
+              })),
+              ...workspace.mail.map((entry): RecordChatterEvent => ({
+                id: entry.id,
+                label: entry.subject,
+                date: new Date(entry.sentAt),
+              })),
+              ...supportTicketEvents(supportTickets, locale),
+            ]}
+          />
+        ) : undefined
+      }
+      secondaryActions={secondaryActions}
+      moreActions={
+        interactive && result?.canEdit && archive
+          ? [
+              isActive
+                ? {
+                    key: "archive",
+                    label: t("widget.archive"),
+                    icon: <Archive className="size-4" aria-hidden="true" />,
+                    destructive: true,
+                    disabled: archive.isSubmitting,
+                    onClick: toggleArchive,
+                    confirm: {
+                      title: t("widget.archiveTitle", { name: result.name }),
+                      message: t("widget.archiveMessage"),
+                      confirmLabel: t("widget.archive"),
+                    },
+                  }
+                : {
+                    key: "restore",
+                    label: t("widget.restore"),
+                    icon: <RotateCcw className="size-4" aria-hidden="true" />,
+                    disabled: archive.isSubmitting,
+                    onClick: toggleArchive,
+                  },
+            ]
+          : undefined
+      }
+      feedback={
+        archiveFailed ? (
+          <ResultBanner
+            variant="danger"
+            title={t("widget.archiveFailed")}
+            message={archive?.response?.message}
+          />
+        ) : undefined
+      }
+      facts={facts}
+      technicalDetails={
+        result
+          ? [{ key: "id", label: t("response.id"), value: result.id }]
+          : undefined
+      }
+      state={
+        result
+          ? { kind: "ready" }
+          : response?.success === false
+            ? {
+                kind: "error",
+                title: t("widget.loadFailed"),
+                message: response.message,
+                action:
+                  read && interactive
+                    ? {
+                        label: t("widget.retry"),
+                        onClick: () => void read.refetch(),
+                      }
+                    : undefined,
+                secondaryAction: interactive
+                  ? { label: t("widget.allContacts"), onClick: back }
+                  : undefined,
+              }
+            : { kind: "loading", label: t("widget.loadingOne") }
+      }
+    >
+      {result ? (
+        <Div className="flex flex-col gap-4">
+          {workspace && (
+            <Tabs defaultValue="overview" className="min-w-0">
+              <TabsList className="max-w-full justify-start overflow-x-auto">
+                <TabsTrigger value="overview">
+                  {t("widget.relationship")}
+                </TabsTrigger>
+                <TabsTrigger value="orders">{t("widget.orders")}</TabsTrigger>
+                <TabsTrigger value="invoices">
+                  {t("widget.invoices")}
+                </TabsTrigger>
+                <TabsTrigger value="mail">
+                  {t("widget.documentMail")}
+                </TabsTrigger>
+                <TabsTrigger value="tickets">{t("widget.tickets")}</TabsTrigger>
+              </TabsList>
+              <TabsContent value="overview">
+                <SectionGroup title={t("widget.relationship")}>
+                  <Div className="divide-y">
+                    {invoiceRows}
+                    {orderRows}
+                    {workspace.requests.map((request) => (
+                      <ListItem
+                        key={request.id}
+                        title={request.title}
+                        subtitle={request.stage}
+                        onClick={
+                          interactive
+                            ? () => openRequest(request.id)
+                            : undefined
+                        }
+                      />
+                    ))}
+                    {workspace.orders.length === 0 &&
+                      workspace.invoices.length === 0 &&
+                      workspace.requests.length === 0 && (
+                        <EmptyLine text={t("widget.noRelationship")} />
+                      )}
+                  </Div>
+                </SectionGroup>
+              </TabsContent>
+              <TabsContent value="orders">
+                <SectionGroup title={t("widget.orders")}>
+                  {orderRows?.length ? (
+                    <Div className="divide-y">{orderRows}</Div>
+                  ) : (
+                    <EmptyLine text={t("widget.noRelationship")} />
+                  )}
+                  {interactive && (
+                    <Button variant="outline" onClick={openOrders}>
+                      {t("widget.orders")}
+                    </Button>
+                  )}
+                </SectionGroup>
+              </TabsContent>
+              <TabsContent value="invoices">
+                <SectionGroup title={t("widget.invoices")}>
+                  {invoiceRows?.length ? (
+                    <Div className="divide-y">{invoiceRows}</Div>
+                  ) : (
+                    <EmptyLine text={t("widget.noRelationship")} />
+                  )}
+                  {interactive && (
+                    <Button variant="outline" onClick={openInvoices}>
+                      {t("widget.invoices")}
+                    </Button>
+                  )}
+                </SectionGroup>
+              </TabsContent>
+              <TabsContent value="mail">
+                <SectionGroup title={t("widget.documentMail")}>
+                  {mailRows?.length ? (
+                    <Div className="divide-y">{mailRows}</Div>
+                  ) : (
+                    <EmptyLine text={t("widget.noDocumentMail")} />
+                  )}
+                  {interactive && result.email && (
+                    <ExternalLink href={`mailto:${result.email}`}>
+                      {t("widget.writeMail")}
+                    </ExternalLink>
+                  )}
+                </SectionGroup>
+              </TabsContent>
+              <TabsContent value="tickets">
+                {interactive && (
+                  <ContactTicketActivity
+                    key={result.id}
+                    partnerId={result.id}
+                  />
+                )}
+                {supportTickets.length > 0 && (
+                  <RecordChatter
+                    locale={locale}
+                    events={supportTicketEvents(supportTickets, locale)}
+                  />
+                )}
+              </TabsContent>
+            </Tabs>
+          )}
+          <SectionGroup title={t("widget.documentsTitle")}>
+            <Div className="divide-y">
+              {documents.map((row) => (
+                <Div
+                  key={row.key}
+                  className="flex min-w-0 flex-wrap items-center gap-2 py-2 first:pt-0 last:pb-0"
+                >
+                  {interactive ? (
+                    <Button
+                      type="button"
+                      variant="link"
+                      size="sm"
+                      className="px-0"
+                      onClick={row.open}
+                    >
+                      {row.label}
+                    </Button>
+                  ) : (
+                    <Span className="text-sm">{row.label}</Span>
+                  )}
+                  <Span className="flex-1 text-sm tabular-nums text-muted-foreground">
+                    {number.format(row.count)}
+                  </Span>
+                  {row.add && (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={row.add.run}
+                    >
+                      {row.add.label}
+                    </Button>
+                  )}
+                </Div>
+              ))}
+              {interactive && result.vendorId ? (
+                <Div className="pt-2">
+                  <Button
+                    type="button"
+                    variant="link"
+                    size="sm"
+                    className="px-0"
+                    onClick={openSupplierSettings}
+                  >
+                    {t("widget.supplierSettings")}
+                  </Button>
+                </Div>
+              ) : null}
+            </Div>
+          </SectionGroup>
+          {result.parentId ? null : (
+            <SectionGroup title={t("widget.childrenTitle")}>
+              {result.children.length === 0 ? (
+                <EmptyLine text={t("widget.noChildren")} />
+              ) : (
+                <Div className="flex flex-col divide-y">
+                  {result.children.map((child) => (
+                    <ListItem
+                      key={child.id}
+                      title={child.name}
+                      subtitle={
+                        [
+                          child.jobTitle,
+                          child.email,
+                          child.phone,
+                          [child.addressLine1, child.postalCode, child.city]
+                            .filter(Boolean)
+                            .join(" "),
+                        ]
+                          .filter(Boolean)
+                          .join(" · ") || undefined
+                      }
+                      badges={
+                        <StatusPill
+                          status={child.isActive ? "active" : "inactive"}
+                          variant={child.isActive ? "info" : "muted"}
+                          label={
+                            child.isActive
+                              ? t(child.addressType)
+                              : t("widget.archivedBadge")
+                          }
+                        />
+                      }
+                      onClick={
+                        interactive ? () => openChild(child.id) : undefined
+                      }
+                    />
+                  ))}
+                </Div>
+              )}
+            </SectionGroup>
+          )}
+        </Div>
+      ) : null}
+      {!workspace && supportTickets.length > 0 && (
+        <RecordChatter
+          locale={locale}
+          events={supportTicketEvents(supportTickets, locale)}
+        />
+      )}
+      {!workspace && interactive && result && (
+        <ContactTicketActivity key={result.id} partnerId={result.id} />
+      )}
+      {interactive && result ? (
+        <RecordCustomFieldsPanel
+          companyId={result.companyId}
+          entity={CustomFieldEntity.CONTACT_PARTNER}
+          recordId={result.id}
+        />
+      ) : null}
+      {interactive && result ? (
+        <Div className="min-w-0 rounded-xl border bg-card">
+          <RecordAttachmentsPanel
+            companyId={result.companyId}
+            recordType={AttachmentRecordType.CONTACT}
+            recordId={result.id}
+          />
+        </Div>
+      ) : null}
+    </AdminRecordDetail>
+  );
+}

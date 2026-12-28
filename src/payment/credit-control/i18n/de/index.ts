@@ -1,0 +1,306 @@
+import type { translations as enTranslations } from "../en";
+
+export const translations: typeof enTranslations = {
+  category: "Abrechnung",
+  tags: {
+    payment: "zahlung",
+    creditControl: "kreditkontrolle",
+    receivables: "forderungen",
+    instalments: "ratenzahlung",
+    lateCharges: "verzugszinsen",
+  },
+  common: {
+    back: "Zurück",
+    saveAction: "Speichern",
+    pickCompany: "Wählen Sie zuerst ein Unternehmen.",
+    openLimits: "Kreditlimits",
+    openInstalments: "Ratenzahlungen",
+    openLateCharges: "Verzugskosten",
+    notAvailable: "-",
+    otherCurrenciesNote:
+      "{{count}} Rechnung(en) in anderen Währungen ausgeschlossen",
+  },
+  limits: {
+    title: "Kunden-Kreditlimits",
+    titleShort: "Kreditlimits",
+    description:
+      "Wie viel ein Kunde offen haben darf, bevor Sie nicht mehr liefern, und wer darüber liegt.",
+    loadSuccess: "Kunden-Kreditlimits geladen",
+    saveTitle: "Kreditlimit festlegen",
+    saveTitleShort: "Kreditlimit festlegen",
+    saveDescription: "Sie werden gewarnt, bevor der Kunde das Limit erreicht.",
+    saveSuccess: "Kunden-Kreditlimit aktualisiert",
+    addAction: "Kreditlimit festlegen",
+    editAction: "Bearbeiten",
+    placeHoldAction: "Sperre setzen",
+    releaseHoldAction: "Sperre aufheben",
+    deleteAction: "Entfernen",
+    tableSection: "Kunden mit Limit",
+    empty: "Noch kein Kunde hat ein Limit.",
+    summaryTotal: "Mit Limit",
+    summaryBreached: "Über dem Limit",
+    summaryWarning: "Kurz vor dem Limit",
+    summaryOnHold: "Gesperrt",
+    formSection: "Limit",
+    holdSection: "Lieferung auf Rechnung sperren",
+    utilizationLabel: "{{percent}}% ausgelastet",
+    invalidEmail: "Eine gültige Kunden-E-Mail-Adresse ist erforderlich.",
+    invalidCurrency:
+      "Geben Sie einen 3-stelligen ISO-Währungscode ein (z. B. EUR, USD).",
+    invalidAmount:
+      "Das Kreditlimit muss ein gültiger nicht-negativer Betrag sein.",
+    holdReasonRequired:
+      "Geben Sie beim Setzen einer Kreditsperre einen Grund an.",
+    limitNotFound:
+      "Das Kunden-Kreditlimit wurde für dieses Unternehmen nicht gefunden.",
+  },
+  limitActions: {
+    upsert_limit: "Kreditlimit anlegen oder ändern",
+    set_credit_hold: "Kreditsperre setzen",
+    release_credit_hold: "Kreditsperre aufheben",
+    delete_limit: "Kreditlimit entfernen",
+  },
+  alertStatus: {
+    OK: "Im Limit",
+    WARNING: "Kurz vor dem Limit",
+    BREACHED: "Über dem Limit",
+    HOLD: "Gesperrt",
+  },
+  instalments: {
+    title: "Ratenzahlungen",
+    titleShort: "Ratenzahlungen",
+    description:
+      "Kunden, die eine Rechnung in Raten zahlen: was wann fällig ist und was überfällig ist.",
+    loadSuccess: "Ratenzahlungspläne geladen",
+    saveTitle: "Ratenzahlung",
+    saveTitleShort: "Ratenzahlung",
+    saveDescription:
+      "Teilen Sie eine offene Rechnung in Raten mit festen Terminen auf.",
+    saveSuccess: "Ratenzahlung gespeichert",
+    createAction: "Neue Ratenzahlung",
+    recordPaymentAction: "Rate abhaken",
+    renegotiateAction: "Plan ändern",
+    markDefaultedAction: "Kunde zahlt nicht mehr",
+    cancelAction: "Plan stornieren",
+    plansSection: "Pläne",
+    scheduleSection: "Ratenplan",
+    previewSection: "Raten und Termine",
+    empty: "Noch keine Ratenzahlungen.",
+    summaryActive: "Aktive Pläne",
+    summaryCompleted: "Abgeschlossen",
+    summaryOverdueItems: "Überfällige Raten",
+    summaryDefaulted: "Zahlen nicht mehr",
+    progressLabel: "{{paid}} von {{total}} bezahlt",
+    instalmentNumber: "Rate {{index}}",
+    invoiceRequired: "Wählen Sie eine offene Rechnung dieses Unternehmens aus.",
+    planRequired:
+      "Wählen Sie einen bestehenden Ratenplan dieses Unternehmens aus.",
+    invoiceNotFound:
+      "Die Rechnung wurde im ausgewählten Unternehmen nicht gefunden.",
+    planNotFound:
+      "Der Ratenplan wurde im ausgewählten Unternehmen nicht gefunden.",
+    invoiceNotOpen:
+      "Ratenpläne können nur für OFFENE Rechnungen erstellt werden.",
+    invoiceAlreadySettled: "Die Rechnung weist keinen offenen Restbetrag auf.",
+    duplicateActivePlan:
+      "Für diese Rechnung besteht bereits eine aktive Ratenzahlungsvereinbarung.",
+    amountExceedsOpenBalance:
+      "Der vereinbarte Gesamtbetrag darf den offenen Rechnungsbetrag nicht überschreiten.",
+    invalidSchedule:
+      "Aus diesen Angaben konnte kein gültiger centgenauer Ratenplan erstellt werden.",
+    invalidPayment: "Geben Sie einen gültigen positiven Zahlungsbetrag ein.",
+    overpaymentBlocked:
+      "Die Zahlung übersteigt den offenen Restbetrag der Rate oder des Plans.",
+    planNotModifiable:
+      "Dieser Ratenplan kann im aktuellen Status nicht geändert werden.",
+    noRemainingToRenegotiate:
+      "Dieser Ratenplan hat keinen offenen Restbetrag zur Neuverhandlung.",
+    choosePlan: "Plan wählen",
+    whichInstalment: "Welche Rate",
+    oldestFirst: "Älteste zuerst",
+    bookTitle: "Das ändert nur den Plan",
+    bookHint:
+      "Rechnung {{invoice}} bleibt offen, bis das Geld auch dort erfasst ist.",
+    bookAction: "In der Rechnung erfassen",
+  },
+  instalmentActions: {
+    create_plan: "Neue Ratenzahlung",
+    record_payment: "Rate abhaken",
+    renegotiate_plan: "Plan ändern",
+    mark_defaulted: "Kunde zahlt nicht mehr",
+    cancel_plan: "Plan stornieren",
+  },
+  instalmentPlanStatus: {
+    ACTIVE: "Aktiv",
+    COMPLETED: "Abgeschlossen",
+    DEFAULTED: "Zahlt nicht mehr",
+    CANCELLED: "Storniert",
+  },
+  instalmentItemStatus: {
+    PENDING: "Noch nicht fällig",
+    PAID: "Bezahlt",
+    OVERDUE: "Überfällig",
+  },
+  cadence: {
+    MONTHLY: "Monatlich",
+    BIWEEKLY: "Alle 2 Wochen",
+    WEEKLY: "Wöchentlich",
+    CUSTOM_DAYS: "Benutzerdefiniert (Tage)",
+  },
+  lateCharges: {
+    title: "Verzugskosten",
+    titleShort: "Verzugskosten",
+    description:
+      "Berechnen Sie, was Sie einem säumigen Kunden berechnen dürfen.",
+    loadSuccess: "Verzugszins-Entwürfe geladen",
+    saveTitle: "Verzugskosten berechnen",
+    saveTitleShort: "Verzugskosten berechnen",
+    saveDescription:
+      "Es wird nichts verschickt und nichts gebucht. Sie sehen zuerst den Betrag zum Prüfen.",
+    saveSuccess: "Verzugskosten berechnet",
+    calculateAction: "Verzugskosten berechnen",
+    approveAction: "Geprüft",
+    waiveAction: "Nicht berechnen",
+    disclaimerTitle: "Vor dem Berechnen prüfen",
+    disclaimer:
+      "Die Sätze geben Sie selbst ein. Welcher Zinssatz und welche Pauschale gelten, hängt vom Land, vom Vertrag und davon ab, ob der Kunde ein Unternehmen ist. Fragen Sie im Zweifel Ihre Steuerberatung oder Ihren Anwalt.",
+    draftsSection: "Bisher berechnet",
+    overdueInvoicesSection: "Überfällige Rechnungen",
+    calculationSection: "So wird gerechnet",
+    breakdownSection: "So setzt es sich zusammen",
+    emptyDrafts: "Noch nichts berechnet.",
+    emptyOverdue: "Keine Rechnung ist überfällig.",
+    summaryDrafts: "Zu prüfen",
+    summaryApproved: "Geprüft",
+    summaryWaived: "Nicht berechnet",
+    summaryOverdueInvoices: "Überfällige Rechnungen",
+    invoiceNotOpen:
+      "Verzugszinsen können nur für OFFENE Rechnungen berechnet werden.",
+    invoiceNotOverdue:
+      "Die Rechnung ist zum gewählten Stichtag noch nicht überfällig (oder hat kein Fälligkeitsdatum).",
+    invoiceAlreadySettled:
+      "Die Rechnung weist keinen offenen Restbetrag auf und kann keine Verzugszinsen erzeugen.",
+    invalidParameters:
+      "Prüfen Sie Zinssatz, Zinstagebasis, Verzugspauschale und Vertragsstrafen-Werte.",
+    draftNotFound:
+      "Der Verzugszins-Entwurf wurde im ausgewählten Unternehmen nicht gefunden.",
+    draftAlreadyWaived: "Ein erlassener Entwurf kann nicht freigegeben werden.",
+    daysOverdueLabel: "{{days}} Tage überfällig",
+    chooseInvoice: "Überfällige Rechnung wählen",
+    chooseDraft: "Berechnung wählen",
+  },
+  lateChargeActions: {
+    calculate_draft: "Verzugskosten berechnen",
+    approve_draft: "Als geprüft markieren",
+    waive_draft: "Nicht berechnen",
+  },
+  lateChargeRegime: {
+    STATUTORY_B2B_DRAFT: "Zinsen und Pauschale (Geschäftskunden)",
+    CONTRACTUAL_PERCENT: "Prozentsatz aus Ihrem Vertrag",
+    CONTRACTUAL_FIXED: "Fester Betrag aus Ihrem Vertrag",
+  },
+  lateChargeStatus: {
+    DRAFT: "Zu prüfen",
+    APPROVED: "Geprüft",
+    WAIVED: "Nicht berechnet",
+  },
+  fields: {
+    companyId: "Unternehmen",
+    action: "Was möchten Sie tun?",
+    customerEmail: "Kunden-E-Mail",
+    customerName: "Kundenname",
+    currency: "Währung",
+    creditLimit: "Kreditlimit",
+    warningThresholdPercent: "Warnen ab (% des Limits)",
+    creditHold: "Lieferung auf Rechnung jetzt sperren",
+    holdReason: "Grund",
+    openExposure: "Offen",
+    overdueExposure: "Davon überfällig",
+    availableCredit: "Noch frei",
+    excessAmount: "Überschreitung",
+    utilizationPercent: "Genutzt",
+    alertStatus: "Status",
+    onlyAlerts: "Nur Warnungen anzeigen",
+    canManage: "Verwaltungsberechtigung",
+    summary: "Zusammenfassung",
+    items: "Einträge",
+    saved: "Gespeichert",
+    invoiceId: "Rechnung",
+    invoiceNumber: "Rechnungsnummer",
+    planId: "Ratenzahlung",
+    planNumber: "Plannummer",
+    totalAgreedAmount: "Betrag in Raten",
+    instalmentCount: "Anzahl der Raten",
+    firstDueDate: "Erste Rate fällig am",
+    cadence: "Wie oft",
+    intervalDays: "Tage zwischen den Raten",
+    instalmentIndex: "Rate",
+    paymentAmount: "Erhaltener Betrag",
+    paidAt: "Erhalten am",
+    asOfDate: "Berechnet bis",
+    dueDate: "Fälligkeitsdatum",
+    amount: "Betrag",
+    paidAmount: "Bezahlt",
+    status: "Status",
+    revision: "Revision",
+    note: "Notiz",
+    draftId: "Berechnung",
+    regime: "Was Sie berechnen",
+    annualInterestRatePercent: "Zinsen pro Jahr",
+    dayCountBasis: "Tage im Zinsjahr",
+    flatRecoveryAmount: "Pauschale",
+    contractualPenaltyPercent: "Prozentsatz laut Vertrag",
+    contractualPenaltyFixed: "Fester Betrag laut Vertrag",
+    principalAmount: "Noch offen",
+    daysOverdue: "Tage überfällig",
+    interestAmount: "Zinsen",
+    contractualPenaltyAmount: "Laut Vertrag",
+    totalChargeAmount: "Verzugskosten gesamt",
+    disclaimer: "Rechtlicher Prüfhinweis",
+    drafts: "Entwurfsberechnungen",
+    overdueInvoices: "Überfällige Rechnungen",
+    openAmount: "Noch offen",
+  },
+  errors: {
+    validation: {
+      title: "Eingabe prüfen",
+      description: "Prüfen Sie Beträge, Daten, Zinssätze und Pflichtfelder.",
+    },
+    network: {
+      title: "Netzwerkfehler",
+      description: "Prüfen Sie Ihre Verbindung und versuchen Sie es erneut.",
+    },
+    unauthorized: {
+      title: "Anmeldung erforderlich",
+      description: "Melden Sie sich an, um die Kreditkontrolle zu verwalten.",
+    },
+    forbidden: {
+      title: "Zugriff verweigert",
+      description: "Ihre Unternehmensrolle erlaubt diese Aktion nicht.",
+    },
+    notFound: {
+      title: "Eintrag nicht gefunden",
+      description:
+        "Das angeforderte Unternehmen, die Rechnung oder der Datensatz wurde nicht gefunden.",
+    },
+    server: {
+      title: "Vorgang fehlgeschlagen",
+      description:
+        "Ein unerwarteter Fehler ist aufgetreten. Bitte versuchen Sie es erneut.",
+    },
+    unknown: {
+      title: "Unerwarteter Fehler",
+      description:
+        "Ein unerwarteter Fehler ist aufgetreten. Bitte versuchen Sie es erneut.",
+    },
+    unsavedChanges: {
+      title: "Ungespeicherte Änderungen",
+      description: "Ihre Änderungen befinden sich noch in diesem Formular.",
+    },
+    conflict: {
+      title: "Aktion blockiert",
+      description:
+        "Der aktuelle Status von Rechnung, Ratenplan oder Entwurf verhindert diese Änderung.",
+    },
+  },
+};

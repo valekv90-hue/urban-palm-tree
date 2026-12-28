@@ -1,0 +1,492 @@
+/**
+ * Time off from start to finish on a fresh company, only through endpoints:
+ * department, manager and employee, default types, allocation, request,
+ * submit, the manager's "to approve" list, approval, and the employee
+ * record's balance for this year.
+ */
+
+import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import { and, eq } from "drizzle-orm";
+import { db } from "next-vibe/database";
+import type { JwtPrivatePayloadType } from "next-vibe/identity/auth/types";
+import { resolveTestAdminUser } from "next-vibe/tooling/testing/testing-suite/resolve-test-user";
+import { sendTestRequest } from "next-vibe/tooling/testing/testing-suite/send-test-request";
+import {
+  createTestUser,
+  deleteTestUser,
+} from "next-vibe/tooling/testing/testing-suite/test-users";
+
+import { companyMembers } from "@/companies/db";
+import { CompanyMemberRole } from "@/companies/enum";
+
+import departmentCreate from "../department/create/definition";
+import departmentList from "../department/list/definition";
+import employeeGet from "../employee/[employeeId]/get/definition";
+import employeeCreate from "../employee/create/definition";
+import {
+  HrStatusFilter,
+  TimeOffRequestScope,
+  TimeOffRequestStatus,
+  WorkWeekday,
+} from "../enum";
+import allocationCreate from "../time-off/allocation/create/definition";
+import allocationList from "../time-off/allocation/list/definition";
+import requestApprove from "../time-off/request/[requestId]/approve/definition";
+import requestCancel from "../time-off/request/[requestId]/cancel/definition";
+import requestRefuse from "../time-off/request/[requestId]/refuse/definition";
+import requestSubmit from "../time-off/request/[requestId]/submit/definition";
+import requestCreate from "../time-off/request/create/definition";
+import requestList from "../time-off/request/list/definition";
+import typeList from "../time-off/type/list/definition";
+import { createHrCompany, deleteHrCompany } from "./fixture";
+
+const TIMEOUT = 90_000;
+
+/** First Monday of the current year and the Friday after it. */
+function firstWeek(): { monday: string; friday: string; year: number } {
+  const year = new Date().getUTCFullYear();
+  const day = new Date(Date.UTC(year, 0, 1));
+  while (day.getUTCDay() !== 1) {
+    day.setUTCDate(day.getUTCDate() + 1);
+  }
+  const monday = day.toISOString().slice(0, 10);
+  day.setUTCDate(day.getUTCDate() + 4);
+  return { monday, friday: day.toISOString().slice(0, 10), year };
+}
+
+describe("time off workflow", () => {
+  let owner: JwtPrivatePayloadType;
+  let manager: JwtPrivatePayloadType;
+  let worker: JwtPrivatePayloadType;
+  let managerEmail = "";
+  let workerEmail = "";
+  let companyId = "";
+  const cleanups: (() => Promise<void>)[] = [];
+
+  beforeAll(async () => {
+    owner = await resolveTestAdminUser();
+    const tag = crypto.randomUUID().slice(0, 8);
+    managerEmail = `hr-flow-manager-${tag}@example.com`;
+    workerEmail = `hr-flow-worker-${tag}@example.com`;
+    const [m, w] = await Promise.all([
+      createTestUser(managerEmail, "Flow Manager"),
+      createTestUser(workerEmail, "Flow Worker"),
+    ]);
+    if (m?.success) {
+      const id = m.data.user.id;
+      cleanups.push(() => deleteTestUser(id));
+    }
+    if (w?.success) {
+      const id = w.data.user.id;
+      cleanups.push(() => deleteTestUser(id));
+    }
+    expect(m.success && w.success).toBe(true);
+    if (!m.success || !w.success) {
+      return;
+    }
+    manager = m.data.user;
+    worker = w.data.user;
+    const created = await createHrCompany({
+      ownerUserId: owner.id,
+      name: `HR flow ${tag}`,
+      members: [
+        { userId: manager.id, role: CompanyMemberRole.MEMBER },
+        { userId: worker.id, role: CompanyMemberRole.MEMBER },
+      ],
+    });
+    expect(created).not.toBeNull();
+    if (created) {
+      companyId = created;
+      cleanups.unshift(() => deleteHrCompany(created));
+    }
+  }, TIMEOUT);
+
+  afterAll(async () => {
+    for (const cleanup of cleanups) {
+      await cleanup();
+    }
+  }, TIMEOUT);
+
+  it(
+    "runs department, people, allocation, request and approval end to end",
+    async () => {
+      const { monday, friday, year } = firstWeek();
+
+      // 1. Department with a cost dimension.
+      const department = await sendTestRequest({
+        toolExecutionContext: undefined,
+        endpoint: departmentCreate.POST,
+        data: {
+          companyId,
+          name: "Logistics",
+          code: "LOG",
+          createDimension: true,
+        },
+        user: owner,
+      });
+      expect(department.success).toBe(true);
+      if (!department.success) {
+        return;
+      }
+      const departmentId = department.data.department.id;
+
+      // 2. Manager and employee, both with a login.
+      const boss = await sendTestRequest({
+        toolExecutionContext: undefined,
+        endpoint: employeeCreate.POST,
+        data: {
+          companyId,
+          name: "Mara Boss",
+          departmentId,
+          loginEmail: managerEmail,
+        },
+        user: owner,
+      });
+      expect(boss.success).toBe(true);
+      if (!boss.success) {
+        return;
+      }
+      const employee = await sendTestRequest({
+        toolExecutionContext: undefined,
+        endpoint: employeeCreate.POST,
+        data: {
+          companyId,
+          name: "Tom Driver",
+          jobTitle: "Driver",
+          departmentId,
+          managerId: boss.data.employee.id,
+          loginEmail: workerEmail,
+          weeklyHours: 40,
+        },
+        user: owner,
+      });
+      expect(employee.success).toBe(true);
+      if (!employee.success) {
+        return;
+      }
+      const employeeId = employee.data.employee.id;
+
+      const departments = await sendTestRequest({
+        toolExecutionContext: undefined,
+        endpoint: departmentList.GET,
+        data: {
+          companyId,
+          status: HrStatusFilter.ACTIVE,
+          page: 1,
+          pageSize: 50,
+        },
+        user: worker,
+      });
+      expect(
+        departments.success && departments.data.departments[0],
+      ).toMatchObject({
+        name: "Logistics",
+        managerName: null,
+        employeeCount: 2,
+      });
+
+      // 3. Default types appear on the first look.
+      const types = await sendTestRequest({
+        toolExecutionContext: undefined,
+        endpoint: typeList.GET,
+        data: {
+          companyId,
+          status: HrStatusFilter.ACTIVE,
+          page: 1,
+          pageSize: 50,
+        },
+        user: owner,
+      });
+      expect(types.success).toBe(true);
+      if (!types.success) {
+        return;
+      }
+      const paid = types.data.types.find((type) => type.code === "PAID_LEAVE");
+      expect(paid?.requiresAllocation).toBe(true);
+      if (!paid) {
+        return;
+      }
+
+      // 4. 25 days paid leave for this year.
+      const allocated = await sendTestRequest({
+        toolExecutionContext: undefined,
+        endpoint: allocationCreate.POST,
+        data: { employeeId, typeId: paid.id, year, amount: 25 },
+        user: owner,
+      });
+      expect(allocated.success).toBe(true);
+      const allocations = await sendTestRequest({
+        toolExecutionContext: undefined,
+        endpoint: allocationList.GET,
+        data: { companyId, year, page: 1, pageSize: 50 },
+        user: worker,
+      });
+      expect(allocations.success && allocations.data.allocations).toHaveLength(
+        1,
+      );
+
+      // 5. The employee requests a week and submits it.
+      const created = await sendTestRequest({
+        toolExecutionContext: undefined,
+        endpoint: requestCreate.POST,
+        data: {
+          employeeId,
+          typeId: paid.id,
+          startDate: new Date(monday),
+          endDate: new Date(friday),
+        },
+        user: worker,
+      });
+      expect(created.success && created.data.request.amount).toBe(5);
+      if (!created.success) {
+        return;
+      }
+      const requestId = created.data.request.id;
+      const submitted = await sendTestRequest({
+        toolExecutionContext: undefined,
+        endpoint: requestSubmit.POST,
+        urlPathParams: { requestId },
+        user: worker,
+      });
+      expect(submitted.success && submitted.data.request.status).toBe(
+        TimeOffRequestStatus.SUBMITTED,
+      );
+
+      // 6. It waits in the manager's "to approve" list, not in the worker's.
+      const toApprove = (user: JwtPrivatePayloadType) =>
+        sendTestRequest({
+          toolExecutionContext: undefined,
+          endpoint: requestList.GET,
+          data: {
+            companyId,
+            scope: TimeOffRequestScope.TO_APPROVE,
+            page: 1,
+            pageSize: 50,
+          },
+          user,
+        });
+      const managerQueue = await toApprove(manager);
+      expect(managerQueue.success && managerQueue.data.requests).toHaveLength(
+        1,
+      );
+      expect(
+        managerQueue.success && managerQueue.data.requests[0],
+      ).toMatchObject({
+        id: requestId,
+        canDecide: true,
+        canCancel: false,
+      });
+      const workerQueue = await toApprove(worker);
+      expect(workerQueue.success && workerQueue.data.requests).toHaveLength(0);
+
+      // 6b. The same manager with only VIEWER rights may not decide.
+      const managerMembership = and(
+        eq(companyMembers.companyId, companyId),
+        eq(companyMembers.userId, manager.id),
+      );
+      await db
+        .update(companyMembers)
+        .set({ role: CompanyMemberRole.VIEWER })
+        .where(managerMembership);
+      const viewerApprove = await sendTestRequest({
+        toolExecutionContext: undefined,
+        endpoint: requestApprove.POST,
+        urlPathParams: { requestId },
+        data: {},
+        user: manager,
+      });
+      await db
+        .update(companyMembers)
+        .set({ role: CompanyMemberRole.MEMBER })
+        .where(managerMembership);
+      expect(viewerApprove.success).toBe(false);
+
+      // 7. The manager approves; the balance and the record follow.
+      const approved = await sendTestRequest({
+        toolExecutionContext: undefined,
+        endpoint: requestApprove.POST,
+        urlPathParams: { requestId },
+        data: {},
+        user: manager,
+      });
+      expect(approved.success && approved.data.request.status).toBe(
+        TimeOffRequestStatus.APPROVED,
+      );
+      const record = await sendTestRequest({
+        toolExecutionContext: undefined,
+        endpoint: employeeGet.GET,
+        urlPathParams: { employeeId },
+        user: worker,
+      });
+      expect(record.success).toBe(true);
+      if (!record.success) {
+        return;
+      }
+      expect(record.data.daysTakenThisYear).toBe(5);
+      expect(
+        record.data.balances.find((row) => row.typeId === paid.id),
+      ).toMatchObject({
+        allocated: 25,
+        taken: 5,
+        remaining: 20,
+      });
+      expect(record.data.managerName).toBe("Mara Boss");
+
+      // 8. A second request is refused, a third cancelled: both free the days.
+      const second = await sendTestRequest({
+        toolExecutionContext: undefined,
+        endpoint: requestCreate.POST,
+        data: {
+          employeeId,
+          typeId: paid.id,
+          startDate: new Date(`${year}-12-28`),
+          endDate: new Date(`${year}-12-29`),
+        },
+        user: worker,
+      });
+      expect(second.success).toBe(true);
+      if (!second.success) {
+        return;
+      }
+      await sendTestRequest({
+        toolExecutionContext: undefined,
+        endpoint: requestSubmit.POST,
+        urlPathParams: { requestId: second.data.request.id },
+        user: worker,
+      });
+      const refused = await sendTestRequest({
+        toolExecutionContext: undefined,
+        endpoint: requestRefuse.POST,
+        urlPathParams: { requestId: second.data.request.id },
+        data: { decisionNote: "Year-end inventory" },
+        user: manager,
+      });
+      expect(refused.success && refused.data.request.status).toBe(
+        TimeOffRequestStatus.REFUSED,
+      );
+      const cancelled = await sendTestRequest({
+        toolExecutionContext: undefined,
+        endpoint: requestCancel.POST,
+        urlPathParams: { requestId },
+        user: worker,
+      });
+      expect(cancelled.success && cancelled.data.request.status).toBe(
+        TimeOffRequestStatus.CANCELLED,
+      );
+      const after = await sendTestRequest({
+        toolExecutionContext: undefined,
+        endpoint: employeeGet.GET,
+        urlPathParams: { employeeId },
+        user: owner,
+      });
+      expect(
+        after.success &&
+          after.data.balances.find((row) => row.typeId === paid.id),
+      ).toMatchObject({ taken: 0, pending: 0, remaining: 25 });
+
+      const mine = await sendTestRequest({
+        toolExecutionContext: undefined,
+        endpoint: requestList.GET,
+        data: {
+          companyId,
+          scope: TimeOffRequestScope.MINE,
+          page: 1,
+          pageSize: 50,
+        },
+        user: worker,
+      });
+      expect(
+        mine.success && mine.data.requests.map((request) => request.status),
+      ).toEqual([TimeOffRequestStatus.REFUSED, TimeOffRequestStatus.CANCELLED]);
+    },
+    TIMEOUT,
+  );
+
+  it(
+    "counts a weekend roster and excludes a scheduled day off",
+    async () => {
+      const { monday, year } = firstWeek();
+      const saturday = new Date(`${monday}T00:00:00Z`);
+      saturday.setUTCDate(saturday.getUTCDate() + 5);
+      const sunday = new Date(saturday);
+      sunday.setUTCDate(sunday.getUTCDate() + 1);
+      const nextMonday = new Date(sunday);
+      nextMonday.setUTCDate(nextMonday.getUTCDate() + 1);
+      const day = (date: Date): string => date.toISOString().slice(0, 10);
+
+      const employee = await sendTestRequest({
+        toolExecutionContext: undefined,
+        endpoint: employeeCreate.POST,
+        data: {
+          companyId,
+          name: "Care Shift Worker",
+          workWeek: [WorkWeekday.MONDAY, WorkWeekday.SATURDAY],
+          extraWorkDays: [day(sunday)],
+          daysOff: [day(nextMonday)],
+        },
+        user: owner,
+      });
+      expect(employee.success).toBe(true);
+      if (!employee.success) {
+        return;
+      }
+      const employeeId = employee.data.employee.id;
+      const types = await sendTestRequest({
+        toolExecutionContext: undefined,
+        endpoint: typeList.GET,
+        data: {
+          companyId,
+          status: HrStatusFilter.ACTIVE,
+          page: 1,
+          pageSize: 50,
+        },
+        user: owner,
+      });
+      expect(types.success).toBe(true);
+      const paid =
+        types.success &&
+        types.data.types.find((type) => type.code === "PAID_LEAVE");
+      expect(paid).toBeTruthy();
+      if (!paid) {
+        return;
+      }
+      const allocation = await sendTestRequest({
+        toolExecutionContext: undefined,
+        endpoint: allocationCreate.POST,
+        data: { employeeId, typeId: paid.id, year, amount: 2 },
+        user: owner,
+      });
+      expect(allocation.success).toBe(true);
+
+      const leave = await sendTestRequest({
+        toolExecutionContext: undefined,
+        endpoint: requestCreate.POST,
+        data: {
+          employeeId,
+          typeId: paid.id,
+          startDate: saturday,
+          endDate: nextMonday,
+        },
+        user: owner,
+      });
+      expect(leave.success && leave.data.request.amount).toBe(2);
+
+      const record = await sendTestRequest({
+        toolExecutionContext: undefined,
+        endpoint: employeeGet.GET,
+        urlPathParams: { employeeId },
+        user: owner,
+      });
+      expect(record.success).toBe(true);
+      if (record.success) {
+        expect(record.data.workWeek).toEqual([
+          WorkWeekday.MONDAY,
+          WorkWeekday.SATURDAY,
+        ]);
+        expect(record.data.extraWorkDays).toEqual([day(sunday)]);
+        expect(record.data.daysOff).toEqual([day(nextMonday)]);
+      }
+    },
+    TIMEOUT,
+  );
+});

@@ -1,0 +1,609 @@
+"use client";
+
+import { useMemo } from "react";
+import type { UseFormReturn } from "react-hook-form";
+import { z } from "zod";
+
+import type { EndpointReadOptions } from "../../core/definition/create";
+import type { CreateApiEndpointAny } from "../../core/definition/endpoint-base";
+import type { Methods } from "../../core/definition/enums";
+import { useTranslation } from "../../core/i18n/core/client";
+import type { ErrorResponseType } from "../../core/route/response.schema";
+import type { WidgetData } from "../../core/utils/json";
+import type { DeepPartial } from "../../core/utils/type-utils";
+import type { JwtPayloadType } from "../../identity/auth/types";
+import type { EndpointLogger } from "../../logger/types";
+import { collectionSubscriptionSchema } from "../../realtime/core/collection-subscription";
+import type {
+  DeleteRequest,
+  DeleteResponse,
+  DeleteUrlVariables,
+  PatchRequest,
+  PatchResponse,
+  PatchUrlVariables,
+  PrimaryMutationRequest,
+  PrimaryMutationResponse,
+  PrimaryMutationUrlVariables,
+} from "./endpoint-helpers";
+import type {
+  EndpointReturn,
+  FormAlertState,
+  OptionsOptional,
+  UseEndpointOptions,
+  UseEndpointOptionsBase,
+} from "./endpoint-types";
+import {
+  pickFormPrefill,
+  useAvailableMethods,
+  usePrimaryMutationMethod,
+} from "./endpoint-utils";
+import { scopedTranslation as reactScopedTranslation } from "./i18n";
+import type { ApiMutationOptions } from "./types";
+import { useEndpointCreate } from "./use-endpoint-create";
+import { useEndpointDelete } from "./use-endpoint-delete";
+import { useEndpointRead } from "./use-endpoint-read";
+import { useEndpointSubscription } from "./use-endpoint-subscription";
+
+/**
+ * Hook that provides all CRUD operations for an endpoints object
+ *
+ * Features:
+ * - Automatically detects available HTTP methods (GET, POST, PUT, PATCH, DELETE)
+ * - Provides query functionality for GET endpoints
+ * - Provides form functionality for mutation endpoints
+ * - Auto-prefills form data from GET endpoint when available
+ * - Type-safe with full TypeScript inference based on endpoint input
+ * - Uses existing useApiQuery and useApiForm hooks for consistency
+ * - Supports both top-level and nested options for better DX
+ *
+ * @param endpoints - Object containing endpoint definitions (e.g., { GET: endpoint, POST: endpoint })
+ * @param options - Configuration options for forms and queries
+ * @param logger - Logger instance for debugging
+ * @returns Object with all available operations based on endpoint methods
+ */
+const endpointReadOptionsSchema = z.custom<
+  EndpointReadOptions<never, never, never>
+>((value) => typeof value === "object" && value !== null);
+
+const widgetDataRecordSchema = z.custom<Record<string, WidgetData>>(
+  (value) =>
+    typeof value === "object" && value !== null && !Array.isArray(value),
+);
+
+const widgetDataValueSchema = z.custom<WidgetData>(() => true);
+
+// Public overload: options required/optional based on endpoint requirements
+export function useEndpoint<
+  T extends Partial<Record<Methods, CreateApiEndpointAny>>,
+>(
+  endpoints: T,
+  options: OptionsOptional<T> extends true
+    ? UseEndpointOptions<T> | undefined
+    : UseEndpointOptions<T>,
+  logger: EndpointLogger,
+  user: JwtPayloadType,
+): EndpointReturn<T>;
+// Internal overload: always accepts undefined (used by useEndpointManaged)
+export function useEndpoint<
+  T extends Partial<Record<Methods, CreateApiEndpointAny>>,
+>(
+  endpoints: T,
+  options: UseEndpointOptionsBase<T> | undefined,
+  logger: EndpointLogger,
+  user: JwtPayloadType,
+): EndpointReturn<T>;
+export function useEndpoint<
+  T extends Partial<Record<Methods, CreateApiEndpointAny>>,
+>(
+  endpoints: T,
+  options: UseEndpointOptionsBase<T> | undefined,
+  logger: EndpointLogger,
+  user: JwtPayloadType,
+): EndpointReturn<T> {
+  const { locale } = useTranslation();
+  // Detect available methods and determine primary mutation method
+  const availableMethods = useAvailableMethods(endpoints);
+  const primaryMutationMethod = usePrimaryMutationMethod(availableMethods);
+
+  // Extract endpoints
+  const readEndpoint = endpoints.GET ?? null;
+
+  const primaryEndpoint = primaryMutationMethod
+    ? (endpoints[primaryMutationMethod] ?? null)
+    : null;
+
+  const deleteEndpoint = endpoints.DELETE ?? null;
+
+  // Merge endpoint-level options with hook options (hook options take precedence)
+  // Extract endpoint read options if it's a GET endpoint.
+  // readEndpoint is always endpoints.GET so its options are always EndpointReadOptions.
+  // The union type can't be narrowed structurally here, so we cast safely.
+  const parsedReadOptions = endpointReadOptionsSchema.safeParse(
+    readEndpoint?.options,
+  );
+  const endpointReadOptions = parsedReadOptions.success
+    ? parsedReadOptions.data
+    : undefined;
+
+  const readQueryEnabled =
+    options?.read?.queryOptions?.enabled ??
+    endpointReadOptions?.queryOptions?.enabled ??
+    true;
+  const readUrlPathParams = options?.read?.urlPathParams;
+  const readStaleTime =
+    options?.read?.queryOptions?.staleTime ??
+    endpointReadOptions?.queryOptions?.staleTime ??
+    5 * 60 * 1000;
+  const readRefetchOnWindowFocus =
+    options?.read?.queryOptions?.refetchOnWindowFocus ??
+    endpointReadOptions?.queryOptions?.refetchOnWindowFocus ??
+    true;
+  const rawRefetchInterval =
+    options?.read?.queryOptions?.refetchInterval ??
+    endpointReadOptions?.queryOptions?.refetchInterval;
+  const readRefetchInterval: number | false | undefined =
+    typeof rawRefetchInterval === "number" || rawRefetchInterval === false
+      ? rawRefetchInterval
+      : undefined;
+  const autoPrefillEnabled = options?.autoPrefill ?? true;
+
+  // Use read hook for GET endpoints - route to client or server
+  // Extract form options carefully handling the union type
+  const endpointAutoSubmit =
+    endpointReadOptions?.formOptions &&
+    "autoSubmit" in endpointReadOptions.formOptions
+      ? endpointReadOptions.formOptions.autoSubmit
+      : undefined;
+  const endpointDebounceMs =
+    endpointReadOptions?.formOptions &&
+    "debounceMs" in endpointReadOptions.formOptions
+      ? endpointReadOptions.formOptions.debounceMs
+      : undefined;
+
+  const readPersistForm = options?.read?.formOptions?.persistForm ?? false;
+  const readPersistenceKey = options?.read?.formOptions?.persistenceKey;
+  const readAutoSubmit =
+    options?.read?.formOptions?.autoSubmit ?? endpointAutoSubmit;
+  const readDebounceMs =
+    options?.read?.formOptions?.debounceMs ?? endpointDebounceMs;
+  const readQueryKey = options?.read?.queryOptions?.queryKey;
+  const readInitialState = options?.read?.initialState;
+  const readInitialData = options?.read?.initialData;
+  const readOptions = useMemo(
+    () => ({
+      formOptions: {
+        persistForm: readPersistForm,
+        persistenceKey: readPersistenceKey,
+        // Default to false: auto-submit on form value changes causes a
+        // re-render loop when the query's onSuccess resets form values.
+        // Only enable when explicitly configured by endpoint or caller.
+        autoSubmit: readAutoSubmit ?? false,
+        debounceMs: readDebounceMs,
+      },
+      queryOptions: {
+        enabled: readQueryEnabled,
+        staleTime: readStaleTime,
+        refetchOnWindowFocus: readRefetchOnWindowFocus,
+        refetchInterval: readRefetchInterval,
+        queryKey: readQueryKey,
+      },
+      urlPathParams: readUrlPathParams,
+      autoPrefillConfig: {
+        autoPrefill: autoPrefillEnabled,
+        autoPrefillFromLocalStorage: false,
+        showUnsavedChangesAlert: false,
+        clearStorageAfterSubmit: false,
+      },
+      initialState: readInitialState,
+      initialData: readInitialData,
+    }),
+    [
+      readPersistForm,
+      readPersistenceKey,
+      readAutoSubmit,
+      readDebounceMs,
+      readQueryEnabled,
+      readStaleTime,
+      readRefetchOnWindowFocus,
+      readRefetchInterval,
+      readQueryKey,
+      readUrlPathParams,
+      autoPrefillEnabled,
+      readInitialState,
+      readInitialData,
+    ],
+  );
+
+  const read = useEndpointRead(readEndpoint, logger, user, readOptions);
+
+  // Subscribe to definition-driven WS events for the GET endpoint.
+  // read?.cacheKey is the same key useEndpointRead built - guaranteed to match.
+  // read.form.getValues() provides the current request data (e.g. rootFolderId)
+  // to onEvent callbacks via requestDataRef - no re-subscription on form changes.
+  //
+  // CACHE-GATED: only subscribe when the endpoint's query is actually
+  // materialized (read.response succeeded). With no successful cache entry
+  // there is nothing for an incoming event to merge into, and a failed read
+  // (e.g. 401/403/404 on a private thread owned by another account) must not
+  // follow up with a doomed WS subscribe that only triggers a server denial.
+  // The fresh-thread flow pre-seeds the messages cache with success(...) before
+  // subscribing, so its first stream events still land. `subscribeToEvents`
+  // remains the opt-in ceiling; cache presence refines it.
+  const subscribeEnabled =
+    (options?.subscribeToEvents ?? false) && read?.response?.success === true;
+  const parsedReadValues = widgetDataRecordSchema.safeParse(
+    read?.form.getValues(),
+  );
+  const parsedSnapshot = widgetDataRecordSchema.safeParse(read?.data);
+  const collectionSubscriptionData =
+    readQueryEnabled &&
+    endpointReadOptions?.resourceCollection &&
+    read?.response?.success === true &&
+    parsedSnapshot.success
+      ? parsedSnapshot.data.collectionSubscription
+      : undefined;
+  const resourceCollectionSubscription = useMemo(
+    () =>
+      collectionSubscriptionData === undefined
+        ? undefined
+        : collectionSubscriptionSchema.safeParse(collectionSubscriptionData)
+            .data,
+    [collectionSubscriptionData],
+  );
+  useEndpointSubscription(
+    readEndpoint,
+    subscribeEnabled,
+    readUrlPathParams,
+    parsedReadValues.success ? parsedReadValues.data : undefined,
+    logger,
+    read?.cacheKey,
+    user,
+    locale,
+    readQueryEnabled,
+    options?.subscriptionSource,
+    readQueryEnabled && read?.response?.success === true
+      ? endpointReadOptions?.accountCollection
+      : undefined,
+    readQueryEnabled && read?.response?.success === true
+      ? endpointReadOptions?.sharedCollection
+      : undefined,
+    readQueryEnabled && read?.response?.success === true
+      ? endpointReadOptions?.leadCollection
+      : undefined,
+    resourceCollectionSubscription,
+  );
+
+  // Use the appropriate operation based on endpoint type
+  const readResponse = read?.response;
+  const autoPrefillData = useMemo((): WidgetData | undefined => {
+    if (autoPrefillEnabled && readResponse?.success) {
+      const parsed = widgetDataValueSchema.safeParse(readResponse.data);
+      return parsed.success ? parsed.data : undefined;
+    }
+    return undefined;
+  }, [autoPrefillEnabled, readResponse]);
+
+  // Merge create options - only use hook-provided options (endpoint-level options not accessible due to dynamic endpoint selection)
+  const createFormOptions = useMemo(() => {
+    const hookOpts = options?.create?.formOptions;
+
+    return {
+      persistForm: hookOpts?.persistForm ?? false,
+      persistenceKey: hookOpts?.persistenceKey,
+      defaultValues: hookOpts?.defaultValues,
+    };
+  }, [options?.create?.formOptions]);
+
+  const createMutationOptions = useMemo(():
+    | ApiMutationOptions<
+        PrimaryMutationRequest<T>,
+        PrimaryMutationResponse<T>,
+        PrimaryMutationUrlVariables<T>
+      >
+    | undefined => {
+    return options?.create?.mutationOptions;
+  }, [options?.create?.mutationOptions]);
+
+  const createInitialState = useMemo(() => {
+    return options?.create?.initialState;
+  }, [options?.create?.initialState]);
+
+  const createAutoPrefillData = useMemo(():
+    | DeepPartial<PrimaryMutationRequest<T>>
+    | undefined => {
+    const raw =
+      autoPrefillData === undefined || !primaryEndpoint
+        ? options?.create?.autoPrefillData
+        : pickFormPrefill(autoPrefillData, primaryEndpoint);
+    const prefillSchema = z.custom<DeepPartial<PrimaryMutationRequest<T>>>(
+      (value) => value !== undefined,
+    );
+    const parsed = prefillSchema.safeParse(raw);
+    return parsed.success ? parsed.data : undefined;
+  }, [
+    autoPrefillData,
+    options?.create?.autoPrefillData,
+    primaryEndpoint,
+  ]);
+
+  const createUrlPathParams =
+    options?.create?.urlPathParams ?? readUrlPathParams;
+
+  // Always call the hook unconditionally - it handles null endpoints internally
+  const createOperation = useEndpointCreate(
+    primaryEndpoint,
+    logger,
+    user,
+    locale,
+    {
+      formOptions: createFormOptions,
+      mutationOptions: createMutationOptions,
+      urlPathParams: createUrlPathParams,
+      autoPrefillData: createAutoPrefillData,
+      initialState: createInitialState,
+    },
+  );
+
+  // Calculate the appropriate reset data for form clearing
+  const resetData = useMemo((): WidgetData | undefined => {
+    if (autoPrefillData) {
+      return autoPrefillData;
+    }
+    const parsed = widgetDataValueSchema.safeParse(
+      createFormOptions.defaultValues,
+    );
+    return parsed.success ? parsed.data : undefined;
+  }, [autoPrefillData, createFormOptions.defaultValues]);
+
+  // Merge delete options - only use hook-provided options (endpoint-level options not accessible due to dynamic endpoint selection)
+  const deleteMutationOptions = useMemo(():
+    | ApiMutationOptions<
+        DeleteRequest<T>,
+        DeleteResponse<T>,
+        DeleteUrlVariables<T>
+      >
+    | undefined => {
+    return options?.delete?.mutationOptions;
+  }, [options?.delete?.mutationOptions]);
+
+  const deleteUrlPathParams = options?.delete?.urlPathParams;
+
+  const deleteAutoPrefillData = useMemo(():
+    | DeepPartial<DeleteRequest<T>>
+    | undefined => {
+    return options?.delete?.autoPrefillData;
+  }, [options?.delete?.autoPrefillData]);
+
+  // Hook will merge endpoint options with passed options internally
+  const deleteOperation = useEndpointDelete(deleteEndpoint, logger, user, {
+    mutationOptions: deleteMutationOptions,
+    urlPathParams: deleteUrlPathParams,
+    autoPrefillData: deleteAutoPrefillData,
+  });
+
+  const isLoading =
+    read?.isLoading ||
+    createOperation?.isSubmitting ||
+    deleteOperation?.isSubmitting ||
+    false;
+
+  // Combined error state - all hooks return compatible error types
+  const error: ErrorResponseType | null =
+    read?.error ||
+    createOperation?.submitError ||
+    deleteOperation?.submitError ||
+    null;
+
+  // Memoize create operation wrapper
+  const create = useMemo(() => {
+    if (!createOperation) {
+      return undefined;
+    }
+    const parsedValues = widgetDataValueSchema.safeParse(
+      createOperation.form.getValues(),
+    );
+
+    return {
+      ...createOperation,
+      values: parsedValues.success ? parsedValues.data : undefined,
+      setValue: createOperation.form.setValue.bind(createOperation.form),
+      onSubmit: createOperation.submitForm,
+      reset: (): void => createOperation.form.reset(resetData || {}),
+      isSuccess: createOperation.isSubmitSuccessful,
+      isDirty: createOperation.form.formState.isDirty,
+      error:
+        createOperation.submitError &&
+        Object.keys(createOperation.submitError).length > 0
+          ? createOperation.submitError
+          : null,
+    };
+  }, [createOperation, resetData]);
+
+  // Generate alert state from success/error states and endpoint types
+  const alert = useMemo((): FormAlertState | null => {
+    if (!primaryEndpoint) {
+      return null;
+    }
+
+    const primaryTranslator = primaryEndpoint.scopedTranslation.scopedT(locale);
+    const { t: reactT } = reactScopedTranslation.scopedT(locale);
+
+    // Check for success state
+
+    if (create?.isSuccess && primaryEndpoint.successTypes) {
+      return {
+        variant: "success",
+        title: {
+          message: primaryTranslator.t(primaryEndpoint.successTypes.title),
+        },
+        message: {
+          message: primaryTranslator.t(
+            primaryEndpoint.successTypes.description,
+          ),
+        },
+      };
+    }
+
+    // Check for error state
+
+    if (error && primaryEndpoint.errorTypes) {
+      // Try to find matching error type from endpoint by checking the errorKey
+
+      const errorTypeEntries = Object.entries(primaryEndpoint.errorTypes);
+      const matchingEntry = errorTypeEntries.find(([hookErrorType]) => {
+        // Check if the error's errorKey matches any of the HookErrorTypes
+        return error.errorType?.errorKey?.includes(hookErrorType.toLowerCase());
+      });
+
+      if (matchingEntry?.[1]) {
+        const errorConfig = matchingEntry[1];
+        return {
+          variant: "destructive",
+          title: {
+            message: primaryTranslator.t(errorConfig.title),
+          },
+          message: {
+            message: primaryTranslator.t(errorConfig.description),
+          },
+        };
+      }
+
+      // Fallback to generic error
+      return {
+        variant: "destructive",
+        title: {
+          message: reactT("widgets.error.title"),
+        },
+        // `error.message` is already fully interpolated - nothing left to fill in.
+        message: {
+          message: error.message,
+        },
+      };
+    }
+
+    return null;
+  }, [create?.isSuccess, error, primaryEndpoint, locale]);
+
+  // Handle PATCH endpoint as update operation
+  const patchEndpoint = endpoints.PATCH ?? null;
+
+  // Merge update options - only use hook-provided options (endpoint-level options not accessible due to dynamic endpoint selection)
+  const updateFormOptions = useMemo(() => {
+    const hookOpts = options?.update?.formOptions;
+
+    return {
+      persistForm: hookOpts?.persistForm ?? false,
+      persistenceKey: hookOpts?.persistenceKey,
+      defaultValues: hookOpts?.defaultValues,
+    };
+  }, [options?.update?.formOptions]);
+
+  const updateMutationOptions = useMemo(():
+    | ApiMutationOptions<
+        PatchRequest<T>,
+        PatchResponse<T>,
+        PatchUrlVariables<T>
+      >
+    | undefined => {
+    return options?.update?.mutationOptions;
+  }, [options?.update?.mutationOptions]);
+
+  const updateInitialState = useMemo(() => {
+    return options?.update?.initialState;
+  }, [options?.update?.initialState]);
+
+  const updateAutoPrefillData = useMemo(():
+    | DeepPartial<PatchRequest<T>>
+    | undefined => {
+    const raw = autoPrefillData ?? options?.update?.autoPrefillData;
+    const prefillSchema = z.custom<DeepPartial<PatchRequest<T>>>(
+      (value) => value !== undefined,
+    );
+    const parsed = prefillSchema.safeParse(raw);
+    return parsed.success ? parsed.data : undefined;
+  }, [autoPrefillData, options?.update?.autoPrefillData]);
+
+  const updateUrlPathParams =
+    options?.update?.urlPathParams ?? readUrlPathParams;
+
+  // Hook will merge endpoint options with passed options internally
+  const updateOperation = useEndpointCreate(
+    patchEndpoint,
+    logger,
+    user,
+    locale,
+    {
+      formOptions: updateFormOptions,
+      mutationOptions: updateMutationOptions,
+      urlPathParams: updateUrlPathParams,
+      autoPrefillData: updateAutoPrefillData,
+      initialState: updateInitialState,
+    },
+  );
+
+  // Memoize update operation wrapper
+  const parsedUpdateValues = widgetDataValueSchema.safeParse(
+    updateOperation?.form.watch(),
+  );
+  const updateValues: WidgetData | undefined = parsedUpdateValues.success
+    ? parsedUpdateValues.data
+    : undefined;
+  const update = useMemo(() => {
+    if (!updateOperation) {
+      return undefined;
+    }
+
+    return {
+      form: updateOperation.form,
+      response: updateOperation.response,
+      isSuccess: updateOperation.isSubmitSuccessful,
+      error:
+        updateOperation.submitError &&
+        Object.keys(updateOperation.submitError).length > 0
+          ? updateOperation.submitError
+          : null,
+      values: updateValues,
+      setValue: updateOperation.form.setValue.bind(updateOperation.form),
+      submit: async (
+        data: typeof updateOperation.form extends UseFormReturn<infer TValues>
+          ? TValues
+          : never,
+      ): Promise<boolean> => {
+        // Until the server accepted them the values stay unsaved changes: a
+        // failed save must keep the form dirty, or its save button disappears.
+        updateOperation.form.reset(data, { keepDefaultValues: true });
+        const saved = await updateOperation.submitForm();
+        if (saved) {
+          updateOperation.form.reset(data, { keepValues: true });
+        }
+        return saved;
+      },
+      reset: (): void => updateOperation.form.reset(resetData || {}),
+      isSubmitting: updateOperation.isSubmitting,
+      isDirty: updateOperation.form.formState.isDirty,
+      clearSavedForm: updateOperation.clearSavedForm,
+      setErrorType: updateOperation.setErrorType,
+    };
+  }, [updateOperation, updateValues, resetData]);
+
+  // Memoize return object for stable reference
+  return useMemo((): EndpointReturn<T> => {
+    const returnSchema = z.custom<EndpointReturn<T>>(
+      (value) => typeof value === "object" && value !== null,
+    );
+    const assembled = {
+      alert,
+      read: read ?? undefined,
+      create,
+      update,
+      delete: deleteOperation ?? undefined,
+      isLoading,
+      error,
+    };
+    const parsed = returnSchema.safeParse(assembled);
+    if (parsed.success) {
+      return parsed.data;
+    }
+    return returnSchema.parse(assembled);
+  }, [alert, read, create, update, deleteOperation, isLoading, error]);
+}

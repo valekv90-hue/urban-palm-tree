@@ -1,0 +1,1 @@
+ALTER TABLE "cron_tasks" ADD COLUMN IF NOT EXISTS "target_instance" text;

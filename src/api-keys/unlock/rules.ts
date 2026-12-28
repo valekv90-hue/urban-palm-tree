@@ -1,0 +1,271 @@
+/**
+ * API unlock rules for card-funded accounts.
+ *
+ * The rule that the API needs a purchase or an admin grant (../paid.ts) is
+ * unchanged. On top of it, credits bought by CARD on a new account do not
+ * unlock unlimited /v1 use right away:
+ *  - no card payment on the account (crypto, admin grants): unlocked, crypto
+ *    cannot be charged back and grants cost nobody's card;
+ *  - the waiting period after the first card payment is over: unlocked (this
+ *    also grandfathers every old account with earlier legitimate payments);
+ *  - after a refund or dispute, the waiting period starts again with the next
+ *    card payment (like a new buyer); until that payment the account stays
+ *    locked;
+ *  - an approved ID check or appeal: unlocked at any time;
+ *  - elevated card payment risk or pending ID check: API use is crypto-funded;
+ *  - otherwise LOCKED: the chat app keeps working, /v1 runs on a single
+ *    credit allowance plus whatever crypto-paid or granted credits the account
+ *    holds ("trusted" credits are usable on the API in full).
+ * The waiting period cannot override elevated risk or a rejected ID check.
+ * A user with a rejection may appeal (one open appeal at a time, a
+ * further one only API_UNLOCK_APPEAL_COOLDOWN_DAYS after the last decided
+ * appeal); an approved appeal unlocks the account.
+ *
+ * Pure: no DB, no clock. ./status.ts gathers the facts.
+ */
+
+import { CARD_VERIFICATION_WAIT_DAYS } from "./card-verification-window";
+import {
+  ApiUnlockHold,
+  type ApiUnlockHoldValue,
+  ApiUnlockSource,
+  type ApiUnlockSourceValue,
+  ApiVerificationStatus,
+  type ApiVerificationStatusValue,
+} from "./enum";
+
+const DAY_MS = 86_400_000;
+const HOUR_MS = 3_600_000;
+
+export interface ApiUnlockFacts {
+  isAdmin: boolean;
+  hasElevatedPaymentRisk: boolean;
+  hasPendingIdCheck?: boolean;
+  cardVerificationUntil?: Date | null;
+  spendableCryptoCredits?: number;
+  /** Earliest succeeded (or later refunded) card payment; null = none. */
+  firstCardPaymentAt: Date | null;
+  /** Newest refund or dispute on the account's card payments; null = none. */
+  lastRefundOrDisputeAt: Date | null;
+  /** First succeeded card payment after lastRefundOrDisputeAt; null = none. */
+  firstCardPaymentAfterRefundAt: Date | null;
+  /** Status of the newest decided ID check or appeal; null = no decision. */
+  latestVerification: typeof ApiVerificationStatusValue | null;
+  /** The effective ID check or appeal decision is a rejection. */
+  hasRejectedVerification: boolean;
+  /** Credits from crypto payments and admin grants (lifetime). */
+  trustedCredits: number;
+  /** Credits billed through all of the account's keys, lifetime. */
+  apiSpentTotal: number;
+  /** Credits billed through all of the account's keys in the active card window. */
+  apiSpentInWindow: number;
+  /**
+   * Waiting period an admin set for this account (api_unlock_settings);
+   * null = the global config.cardWaitDays applies.
+   */
+  cardWaitDaysOverride: number | null;
+}
+
+/** The waiting period that applies to the account, in days. */
+export function effectiveCardWaitDays(
+  facts: Pick<ApiUnlockFacts, "cardWaitDaysOverride">,
+  config: Pick<ApiUnlockConfig, "cardWaitDays">,
+): number {
+  return facts.cardWaitDaysOverride ?? config.cardWaitDays;
+}
+
+export interface ApiUnlockConfig {
+  cardWaitDays: number;
+  windowCredits: number;
+  /** Document uploads (ID check, appeal attachment) are accepted. */
+  idCheckEnabled: boolean;
+}
+
+export type ApiUnlockDecision =
+  | {
+      unlocked: true;
+      source: Exclude<
+        typeof ApiUnlockSourceValue,
+        typeof ApiUnlockSource.LOCKED
+      >;
+    }
+  | {
+      unlocked: false;
+      source: typeof ApiUnlockSource.LOCKED;
+      /**
+       * When the waiting period unlocks the account on its own; null when no
+       * waiting period runs (see hold).
+       */
+      unlocksAt: Date | null;
+      /** The account's waiting period in days (its override, else global). */
+      cardWaitDays: number;
+      /** Why the account is limited, when more than the standard wait applies. */
+      hold: typeof ApiUnlockHoldValue | null;
+      /**
+       * When the hold began: the refund or dispute behind
+       * AWAITING_CARD_PAYMENT; null for every other state. One lock = one
+       * ops alert, keyed by this time.
+       */
+      holdSince: Date | null;
+      /** Credits /v1 may still bill from the window and trusted balances. */
+      allowanceRemaining: number;
+      windowCreditsLeft: number;
+      trustedCreditsLeft: number;
+    };
+
+/** When the waiting period ends for a card purchase at `at`. */
+export function waitingPeriodEndsAt(at: Date, cardWaitDays: number): Date {
+  return new Date(at.getTime() + cardWaitDays * DAY_MS);
+}
+
+/** The card payment the waiting period counts from; null = none yet. */
+export function waitingPeriodStart(facts: ApiUnlockFacts): Date | null {
+  return facts.lastRefundOrDisputeAt === null
+    ? facts.firstCardPaymentAt
+    : facts.firstCardPaymentAfterRefundAt;
+}
+
+export function decideApiUnlock(
+  facts: ApiUnlockFacts,
+  config: ApiUnlockConfig,
+  now: Date,
+): ApiUnlockDecision {
+  const cryptoOnly = facts.hasElevatedPaymentRisk || facts.hasPendingIdCheck;
+  if (facts.isAdmin && !cryptoOnly) {
+    return { unlocked: true, source: ApiUnlockSource.ADMIN };
+  }
+  if (facts.latestVerification === ApiVerificationStatus.APPROVED) {
+    return { unlocked: true, source: ApiUnlockSource.VERIFIED };
+  }
+  if (cryptoOnly) {
+    const credits = facts.spendableCryptoCredits ?? 0;
+    return {
+      unlocked: false,
+      source: ApiUnlockSource.LOCKED,
+      hold: ApiUnlockHold.PAYMENT_RISK,
+      holdSince: null,
+      unlocksAt: null,
+      cardWaitDays: effectiveCardWaitDays(facts, config),
+      allowanceRemaining: credits,
+      windowCreditsLeft: 0,
+      trustedCreditsLeft: credits,
+    };
+  }
+  if (facts.firstCardPaymentAt === null) {
+    return { unlocked: true, source: ApiUnlockSource.NO_CARD_PAYMENT };
+  }
+  const start = waitingPeriodStart(facts);
+  const hold = facts.hasRejectedVerification
+    ? ApiUnlockHold.REJECTED_CHECK
+    : start === null
+      ? ApiUnlockHold.AWAITING_CARD_PAYMENT
+      : null;
+  const regularEnd =
+    hold === null && start !== null
+      ? waitingPeriodEndsAt(start, effectiveCardWaitDays(facts, config))
+      : null;
+  const extendedEnd = facts.cardVerificationUntil;
+  const extended = Boolean(
+    regularEnd && extendedEnd && extendedEnd > regularEnd,
+  );
+  const endsAt = extended ? (extendedEnd ?? regularEnd) : regularEnd;
+  if (endsAt !== null && endsAt.getTime() <= now.getTime()) {
+    return { unlocked: true, source: ApiUnlockSource.WAITING_PERIOD };
+  }
+  // Spend in the window also draws on trusted credits, so a trusted balance is used
+  // up a little faster than it would be alone: conservative on purpose.
+  const windowCreditsLeft = Math.max(
+    0,
+    config.windowCredits - facts.apiSpentInWindow,
+  );
+  const trustedCreditsLeft = Math.max(
+    0,
+    facts.trustedCredits - facts.apiSpentTotal,
+  );
+  return {
+    unlocked: false,
+    source: ApiUnlockSource.LOCKED,
+    unlocksAt: endsAt,
+    cardWaitDays: extended
+      ? CARD_VERIFICATION_WAIT_DAYS
+      : effectiveCardWaitDays(facts, config),
+    hold: extended ? ApiUnlockHold.CARD_VERIFICATION : hold,
+    holdSince:
+      hold === ApiUnlockHold.AWAITING_CARD_PAYMENT
+        ? facts.lastRefundOrDisputeAt
+        : null,
+    allowanceRemaining: windowCreditsLeft + trustedCreditsLeft,
+    windowCreditsLeft,
+    trustedCreditsLeft,
+  };
+}
+
+export interface AppealFacts {
+  unlocked: boolean;
+  hasRejectedVerification: boolean;
+  /** An ID check or appeal of the account waits for a decision. */
+  hasPending: boolean;
+  /** Decision time of the newest decided appeal; null = no appeal yet. */
+  lastAppealDecidedAt: Date | null;
+}
+
+export type AppealBlock = "unlocked" | "notRejected" | "pending" | "cooldown";
+
+export type AppealDecision =
+  | { allowed: true }
+  | {
+      allowed: false;
+      reason: AppealBlock;
+      /** When an appeal becomes possible again (cooldown only). */
+      availableAt: Date | null;
+    };
+
+/**
+ * May the account appeal now? Only after a rejection, one open review at a
+ * time, and a further appeal only `cooldownDays` after the last decided one.
+ */
+export function decideAppeal(
+  facts: AppealFacts,
+  cooldownDays: number,
+  now: Date,
+): AppealDecision {
+  if (facts.unlocked) {
+    return { allowed: false, reason: "unlocked", availableAt: null };
+  }
+  if (!facts.hasRejectedVerification) {
+    return { allowed: false, reason: "notRejected", availableAt: null };
+  }
+  if (facts.hasPending) {
+    return { allowed: false, reason: "pending", availableAt: null };
+  }
+  if (facts.lastAppealDecidedAt !== null) {
+    const availableAt = new Date(
+      facts.lastAppealDecidedAt.getTime() + cooldownDays * DAY_MS,
+    );
+    if (availableAt.getTime() > now.getTime()) {
+      return { allowed: false, reason: "cooldown", availableAt };
+    }
+  }
+  return { allowed: true };
+}
+
+/**
+ * A selfie code: prefix plus four digits, from a uniform draw in [0, 9999].
+ * `draw` is injectable for tests; production passes crypto.randomInt.
+ */
+export function createSelfieCode(
+  prefix: string,
+  draw: (maxExclusive: number) => number,
+): string {
+  return `${prefix}${String(draw(10_000)).padStart(4, "0")}`;
+}
+
+/** When a code issued at `issuedAt` stops being accepted. */
+export function selfieCodeExpiresAt(issuedAt: Date, ttlHours: number): Date {
+  return new Date(issuedAt.getTime() + ttlHours * HOUR_MS);
+}
+
+/** A code is accepted until (not including) its expiry. */
+export function isSelfieCodeLive(expiresAt: Date, now: Date): boolean {
+  return expiresAt.getTime() > now.getTime();
+}

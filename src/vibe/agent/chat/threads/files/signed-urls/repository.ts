@@ -1,0 +1,213 @@
+/**
+ * Signed chat file links: each requested path gets a short-lived link only
+ * when the caller passes the same access check the file route runs.
+ * The page gets the requested paths that the access check refused, so it
+ * can show them as unavailable. Signing or storage failures can use cookies.
+ */
+
+import "server-only";
+
+import type { CountryLanguage } from "next-vibe/core/i18n/core/config";
+import {
+  ErrorResponseTypes,
+  fail,
+  type ResponseType,
+  success,
+} from "next-vibe/core/route/response.schema";
+import { parseError } from "next-vibe/core/utils/parse-error";
+import type { JwtPayloadType } from "next-vibe/identity/auth/types";
+import type { EndpointLogger } from "next-vibe/logger/types";
+import type { NextRequest } from "next-vibe/ui/lib/request";
+
+import { PREVIOUS_LEAD_ID_COOKIE_NAME } from "@/env/constants";
+
+import { incognitoVideoFilePrefix } from "../../../../video-generation/incognito-video-file";
+import { type FileMetadata, getStorageAdapter } from "../../../storage";
+import { openIncognitoChats } from "../../../storage/chat-pass";
+import { signChatFileUrl } from "../../../storage/signed-file-url";
+import {
+  buildStorageFilePath,
+  isStorageThreadUuid,
+  parseStorageFileRef,
+} from "../../../storage/storage-url";
+import { mayReadStorageFile } from "../../../storage/url-utils";
+import { ChatFileRepository } from "../[threadId]/[filename]/repository";
+import type {
+  SignedChatFileUrlsRequestOutput,
+  SignedChatFileUrlsResponseOutput,
+} from "./definition";
+import { scopedTranslation } from "./i18n";
+
+export class SignedChatFileUrlsRepository {
+  private static classifyUnsignedReason(denialCode: string): string {
+    switch (denialCode) {
+      case "attachment-thread-has-no-matching-file":
+        return "missing-in-thread";
+      case "attachment-thread-deleted":
+        return "thread-deleted";
+      case "attachment-public-consent":
+        return "public-consent-required";
+      case "attachment-metadata-read-failed":
+        return "metadata-read-failed";
+      case "attachment-thread-check-failed":
+        return "thread-check-failed";
+      default:
+        return "not-available";
+    }
+  }
+
+  static async sign(
+    data: SignedChatFileUrlsRequestOutput,
+    user: JwtPayloadType,
+    logger: EndpointLogger,
+    locale: CountryLanguage,
+    request: NextRequest | undefined,
+  ): Promise<ResponseType<SignedChatFileUrlsResponseOutput>> {
+    const urls: SignedChatFileUrlsResponseOutput["urls"] = [];
+    const refusedPaths: string[] = [];
+    const missingReasons: Record<string, number> = {};
+    const denialCodes: Record<string, number> = {};
+    const recordMissing = (reason: string, denialCode: string): void => {
+      missingReasons[reason] = (missingReasons[reason] ?? 0) + 1;
+      denialCodes[denialCode] = (denialCodes[denialCode] ?? 0) + 1;
+    };
+    const { openIncognitoChat: opening, openIncognitoChats: collecting } = data;
+    let opened: Awaited<ReturnType<typeof openIncognitoChats>> = [];
+    // Opens the chats first, so every file check in and after this request
+    // agrees.
+    if (opening || collecting) {
+      try {
+        opened = await openIncognitoChats(
+          [...(collecting ?? []), ...(opening ? [opening] : [])],
+          user,
+          {
+            previousLeadId: request?.cookies.get(PREVIOUS_LEAD_ID_COOKIE_NAME)
+              ?.value,
+          },
+        );
+      } catch (error) {
+        logger.error("Incognito chat could not be opened", parseError(error));
+        const { t } = scopedTranslation.scopedT(locale);
+        return fail({
+          message: t("post.errors.server.title"),
+          errorType: ErrorResponseTypes.INTERNAL_ERROR,
+        });
+      }
+    }
+    const openedChats = {
+      ...(opening
+        ? {
+            chatPasses:
+              opened.find(
+                ({ threadId }) => threadId === opening.threadId.toLowerCase(),
+              )?.passes ?? [],
+          }
+        : {}),
+      ...(collecting ? { openedIncognitoChats: opened } : {}),
+    };
+    const uniquePaths = new Set(data.paths);
+    for (const path of uniquePaths) {
+      const ref = parseStorageFileRef(path);
+      if (!ref || !isStorageThreadUuid(ref.threadId)) {
+        refusedPaths.push(path);
+        recordMissing("not-available", "invalid-storage-reference");
+        continue;
+      }
+      const lookup = await ChatFileRepository.getFileSourceWithReason(
+        ref,
+        user,
+        logger,
+        locale,
+        request,
+        // Names this code path in a refusal receipt: an in-process call has no
+        // request to tell it apart (prod PPAl9MJJ996SJ9j5, 116 rows, caller null).
+        "signed-urls",
+      );
+      if (!lookup.source) {
+        if (
+          lookup.denialCode !== "attachment-metadata-read-failed" &&
+          lookup.denialCode !== "attachment-thread-check-failed"
+        ) {
+          refusedPaths.push(path);
+        }
+        recordMissing(
+          SignedChatFileUrlsRepository.classifyUnsignedReason(
+            lookup.denialCode,
+          ),
+          lookup.denialCode,
+        );
+        continue;
+      }
+      const signed = signChatFileUrl(path);
+      if (signed) {
+        urls.push({ path, url: signed.url, expiresAt: signed.expiresAt });
+      } else {
+        recordMissing("signing-unavailable", "signing-unavailable");
+      }
+    }
+    const hasMissingReasons = Object.keys(missingReasons).length > 0;
+    if (hasMissingReasons) {
+      logger.warn("Chat file signing returned unsigned paths", {
+        refusalDetail: {
+          requested: uniquePaths.size,
+          missing: uniquePaths.size - urls.length,
+          missingReasons,
+          denialCodes,
+        },
+      });
+    }
+    const refusal = {
+      ...(hasMissingReasons ? { missingReasons } : {}),
+      ...(refusedPaths.length > 0 ? { refusedPaths } : {}),
+    };
+    const recovery = data.incognitoVideoResults;
+    if (!recovery) {
+      return success({
+        urls,
+        ...openedChats,
+        ...refusal,
+      });
+    }
+
+    const storage = getStorageAdapter();
+    const recoveredVideos: NonNullable<
+      SignedChatFileUrlsResponseOutput["recoveredVideos"]
+    > = [];
+    for (const messageId of new Set(recovery.messageIds)) {
+      const fileIdPrefix = incognitoVideoFilePrefix(messageId);
+      if (!fileIdPrefix) {
+        continue;
+      }
+      const files = await storage.listFilesByThread(recovery.threadId, {
+        fileIdPrefix,
+      });
+      let video: FileMetadata | undefined;
+      for (const file of files) {
+        if (
+          !file.uploadedBy &&
+          file.messageId === messageId &&
+          file.mimeType.startsWith("video/") &&
+          (await mayReadStorageFile(file, user))
+        ) {
+          video = file;
+          break;
+        }
+      }
+      const stat = video
+        ? await storage.getFileStat(recovery.threadId, video.filename)
+        : null;
+      if (video && stat && stat.size > 0) {
+        recoveredVideos.push({
+          messageId,
+          videoUrl: buildStorageFilePath(recovery.threadId, video.filename),
+        });
+      }
+    }
+    return success({
+      urls,
+      recoveredVideos,
+      ...openedChats,
+      ...refusal,
+    });
+  }
+}

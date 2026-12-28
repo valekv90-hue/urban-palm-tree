@@ -1,0 +1,90 @@
+import type { translations as enTranslations } from "../en";
+
+export const translations: typeof enTranslations = {
+  title: "Módulos",
+  change: "Alterar módulo",
+  description: "Escolha quais módulos ficam disponíveis nesta instalação.",
+  loading: "Carregando módulos…",
+  enabled: "Ativado",
+  disabled: "Desativado",
+  locked: "Todos os módulos estão disponíveis nesta instalação.",
+  requiredBy: "Usado por {{names}}",
+  requires: "Requer {{names}}",
+  background:
+    "Pagamentos, lançamentos automáticos e tarefas essenciais continuam mesmo com os módulos desativados.",
+  changeOn: "Esta ação também ativa {{names}}.",
+  changeOff: "Esta ação também desativa {{names}}.",
+  apply: "Aplicar alteração",
+  cancel: "Cancelar",
+  reviewFirst: "Confira os módulos afetados e confirme a alteração.",
+  changed: "As configurações dos módulos mudaram. Confira e tente novamente.",
+  unavailable: "As configurações dos módulos estão indisponíveis.",
+  denied:
+    "O módulo {{module}} está desativado. Um administrador pode ativá-lo em Configurações > Módulos.",
+  preview: "Revisar alteração",
+  modules: {
+    invoicing: {
+      name: "Clientes e faturas",
+      description:
+        "A emissão recorrente de faturas e os lembretes de pagamento continuam.",
+    },
+    purchasing: {
+      name: "Compras e despesas",
+      description: "Registre compras, faturas de fornecedores e despesas.",
+    },
+    accounting: {
+      name: "Contabilidade e tributos",
+      description: "Cuide da contabilidade e prepare declarações fiscais.",
+    },
+    bank: {
+      name: "Banco",
+      description: "Importe e concilie transações bancárias.",
+    },
+    stock: {
+      name: "Estoque e produtos",
+      description: "Gerencie produtos e acompanhe o estoque.",
+    },
+    pointOfSale: {
+      name: "Ponto de venda",
+      description: "Receba pagamentos e registre vendas no caixa.",
+    },
+    projects: {
+      name: "Projetos",
+      description: "Planeje projetos e registre horas de trabalho.",
+    },
+    people: {
+      name: "Equipe",
+      description: "Gerencie funcionários, folgas e escalas.",
+    },
+    assets: {
+      name: "Ativos",
+      description: "Acompanhe ativos e depreciação.",
+    },
+    sales: {
+      name: "Vendas e contratos",
+      description: "Acompanhe oportunidades de venda e contratos.",
+    },
+    marketing: {
+      name: "Informativos e potenciais clientes",
+      description:
+        "Envie newsletters e mantenha contato com potenciais clientes.",
+    },
+    support: {
+      name: "Suporte e e-mail",
+      description:
+        "Atenda chamados e gerencie caixas de entrada compartilhadas.",
+    },
+    documents: {
+      name: "Documentos",
+      description: "Guarde e encontre documentos da empresa.",
+    },
+    ai: {
+      name: "Chat com IA",
+      description: "Converse com a IA e crie conteúdo multimídia.",
+    },
+    reports: {
+      name: "Relatórios",
+      description: "Acompanhe orçamentos e resultados do negócio.",
+    },
+  },
+};
