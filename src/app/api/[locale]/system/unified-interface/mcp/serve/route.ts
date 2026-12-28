@@ -1,0 +1,14 @@
+import { endpointsHandler } from "@/app/api/[locale]/system/unified-interface/shared/endpoints/route/multi";
+import { Methods } from "@/app/api/[locale]/system/unified-interface/shared/types/enums";
+
+import serveDefinition from "./definition";
+import { mcpServeRepository } from "./repository";
+
+export const { POST, tools } = endpointsHandler({
+  endpoint: serveDefinition,
+  [Methods.POST]: {
+    handler: async ({ logger, locale }) => {
+      return await mcpServeRepository.startServer(logger, locale);
+    },
+  },
+});
