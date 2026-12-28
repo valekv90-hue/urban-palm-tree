@@ -1,0 +1,776 @@
+export const translations = {
+  category: "Chat",
+  tags: {
+    threads: "Threads",
+    folders: "Folders",
+    files: "Files",
+    messages: "Messages",
+    characters: "Skills",
+    memories: "Memories",
+    favorites: "Favorites",
+    credits: "Credits",
+    balance: "Balance",
+    permissions: "Permissions",
+    hotkey: "Hotkey",
+    cli: "CLI",
+    speech: "Speech",
+    sharing: "Sharing",
+    settings: "Settings",
+  },
+  config: {
+    appName: "unbottled.ai",
+    folders: {
+      private: "Private",
+      shared: "Shared",
+      public: "Public",
+      incognito: "Incognito",
+      cron: "Cron",
+    },
+    foldersShort: {
+      private: "Private",
+      shared: "Shared",
+      public: "Public",
+      incognito: "Incognito",
+      cron: "Cron",
+    },
+  },
+  enums: {
+    role: {
+      user: "User",
+      assistant: "Assistant",
+      system: "System",
+      tool: "Tool",
+      error: "Error",
+    },
+    threadStatus: {
+      active: "Active",
+      archived: "Archived",
+      deleted: "Deleted",
+    },
+    viewMode: {
+      linear: "Linear",
+      threaded: "Threaded",
+      flat: "Flat",
+      debug: "Debug",
+    },
+  },
+  components: {
+    sidebar: {
+      login: "Login",
+      logout: "Logout",
+      footer: {
+        account: "Account",
+        profile: "Profile",
+        balance: "Balance",
+        buy: "Buy",
+        freeCreditsLeft: "Free credits",
+      },
+    },
+    credits: {
+      credit: "{{count}} credit",
+      credits: "{{count}} credits",
+    },
+    navigation: {
+      subscription: "Subscription & Credits",
+      referral: "Referral Program",
+      help: "Help",
+      about: "About",
+    },
+    confirmations: {
+      deleteMessage: "Are you sure you want to delete this message?",
+    },
+    welcomeTour: {
+      authDialog: {
+        title: "Unlock Private & Shared Folders",
+        description:
+          "Sign up or log in to access private and shared folders. Your chats will sync across devices.",
+        continueTour: "Continue Tour",
+        signUp: "Sign Up / Login",
+      },
+      buttons: {
+        back: "Back",
+        close: "Close",
+        last: "Finish",
+        next: "Next",
+        skip: "Skip",
+      },
+      welcome: {
+        title: "Welcome to {{appName}}!",
+        description:
+          "Your privacy-first AI platform with {{modelCount}} models, user-controlled content filtering, and free speech principles.",
+        subtitle: "Let's take a quick tour to get you started.",
+      },
+      aiCompanion: {
+        title: "Choose Your AI Companion",
+        description:
+          "Select from {{modelCount}} AI models including mainstream, open-source, and uncensored options.",
+        tip: "Click to open the model selector and pick your companion.",
+      },
+      rootFolders: {
+        title: "Your Chat Folders",
+        description:
+          "Organize your chats in different folders, each with unique privacy settings:",
+        private: {
+          name: "Private",
+          suffix: "— only you can see",
+        },
+        incognito: {
+          name: "Incognito",
+          suffix: "— no history saved",
+        },
+        shared: {
+          name: "Shared",
+          suffix: "— collaborate with others",
+        },
+        public: {
+          name: "Public",
+          suffix: "— visible to everyone",
+        },
+      },
+      privateFolder: {
+        name: "Private",
+        suffix: "Folder",
+        description:
+          "Your private chats are only visible to you. Perfect for sensitive topics.",
+      },
+      incognitoFolder: {
+        name: "Incognito",
+        suffix: "Folder",
+        description:
+          "Chat without saving history to the server. Messages are stored locally in your browser and persist until you clear them.",
+        note: "No data is stored on our servers during incognito sessions.",
+      },
+      sharedFolder: {
+        name: "Shared",
+        suffix: "Folder",
+        description:
+          "Collaborate with specific people by sharing access to this folder.",
+      },
+      publicFolder: {
+        name: "Public",
+        suffix: "Folder",
+        description:
+          "Share your AI conversations with the world. Others can view and fork your threads.",
+        note: "Everything in Public is visible to all users and search engines.",
+      },
+      newChatButton: {
+        title: "Start a New Chat",
+        description: "Click here to start a fresh conversation in any folder.",
+      },
+      sidebarLogin: {
+        title: "Sign In to Unlock More",
+        description:
+          "Create a free account to access Private and Shared folders, sync your conversation history across devices, and let the AI remember things about you.",
+        tip: "It's free to sign up!",
+      },
+      subscriptionButton: {
+        title: "Credits & Subscription",
+        description:
+          "Get {{credits}} credits/month with a subscription for just {{price}}/month. Free users get {{freeCredits}} credits/month.",
+      },
+      chatInput: {
+        title: "Type Your Message",
+        description:
+          "Type your message here and press Enter or click Send to chat with your AI companion.",
+        tip: "Use Shift+Enter for a new line. You can also attach files and images.",
+      },
+      voiceInput: {
+        title: "Voice Input",
+        description: "Use your microphone to speak to your AI companion:",
+        options: {
+          transcribe: "Transcribe speech to text",
+          sendAudio: "Send audio directly to the AI",
+          pauseResume: "Pause and resume recording",
+        },
+      },
+      callMode: {
+        title: "Call Mode",
+        description:
+          "Enable Call Mode for a hands-free, voice-driven conversation experience with real-time AI responses.",
+        tip: "Perfect for when you're on the go or prefer speaking over typing.",
+      },
+      complete: {
+        title: "You're All Set!",
+        description:
+          "You've completed the tour! Start chatting with your AI companion now.",
+        help: "Need help? Click the question mark icon in the sidebar anytime.",
+      },
+      authUnlocked: {
+        unlocked: "Unlocked!",
+        privateDescription:
+          "Your private folder is now available. All chats here are only visible to you.",
+        privateNote:
+          "Private chats sync across all your devices automatically.",
+        sharedDescription:
+          "Your shared folder is now available. Invite others to collaborate on AI conversations.",
+        sharedNote:
+          "You control who has access to your shared folders and threads.",
+      },
+    },
+  },
+  selector: {
+    loading: "Loading...",
+    best: "Best Match",
+    free: "FREE",
+    creditsSingle: "1 credit",
+    creditsExact: "{{cost}} credits",
+    modelOnly: "Model Only",
+    editModelSettings: "Edit model settings",
+    editSettings: "Edit settings",
+    switchSkill: "Switch Skill",
+    editSkill: "Edit Skill",
+    delete: "Delete",
+    autoSelectedModel: "FILTER-BASED",
+    manualSelectedModel: "MANUALLY SELECTED",
+    intelligence: "Intelligence",
+    contentFilter: "Content",
+    maxPrice: "Max Price",
+    modelSelection: "Model Selection",
+    autoModeDescription: "Best model is selected based on your filters",
+    manualModeDescription: "Choose a specific model manually",
+    autoMode: "Filter-Based",
+    manualMode: "Manual",
+    allModelsCount: "All {{count}} models",
+    filteredModelsCount: "{{count}} models match filters",
+    showFiltered: "Show filtered",
+    showAllModels: "Show all models",
+    showLess: "Show less",
+    showMore: "Show {{remaining}} more",
+    showLegacyModels_one: "Show {{count}} Legacy Model",
+    showLegacyModels_other: "Show {{count}} Legacy Models",
+    noMatchingModels: "No matching models",
+    noModelsWarning: "No models match your filters",
+    useOnce: "Use Once",
+    saveAsDefault: "Add to favorites",
+    deleteSetup: "Delete Setup",
+    content: "Search content...",
+    characterSetup: "Skill Setup",
+    noResults: "No results",
+    add: "Add to favorites",
+    added: "Added",
+    addNew: "Add New",
+    searchSkills: "Search characters...",
+    createCustom: "Create Custom",
+    customizeSettings: "Customize Settings",
+    requirements: {
+      characterConflict: "Skill requirement conflicts",
+      tooLow: "too low",
+      tooHigh: "too high",
+      min: "min",
+      max: "max",
+    },
+  },
+  common: {
+    newChat: "New Chat",
+    privateChats: "Private Chats",
+    search: "Search",
+    delete: "Delete",
+    cancel: "Cancel",
+    save: "Save",
+    edit: "Edit",
+    settings: "Settings",
+    close: "Close",
+    toggleSidebar: "Toggle sidebar",
+    lightMode: "Light Mode",
+    darkMode: "Dark Mode",
+    searchPlaceholder: "Search...",
+    searchThreadsPlaceholder: "Search threads...",
+    searchResults: "Search Results",
+    noChatsFound: "No chats found",
+    noThreadsFound: "No threads found",
+    enableTTSAutoplay: "Enable TTS Autoplay",
+    disableTTSAutoplay: "Disable TTS Autoplay",
+    selector: {
+      country: "Country",
+      language: "Language",
+    },
+    copyButton: {
+      copied: "Copied!",
+      copyToClipboard: "Copy to clipboard",
+      copyAsMarkdown: "Copy as Markdown",
+      copyAsText: "Copy as Text",
+    },
+    assistantMessageActions: {
+      cancelLoading: "Cancel loading",
+      stopAudio: "Stop audio",
+      playAudio: "Play audio",
+      answerAsAI: "Answer as AI model",
+      deleteMessage: "Delete message",
+    },
+    characterSelector: {
+      placeholder: "Select character",
+      addNewLabel: "Create custom character",
+      grouping: {
+        bySource: "By Source",
+        byCategory: "By Category",
+        sourceLabels: {
+          builtIn: "Built-in",
+          my: "My Skills",
+          community: "Community",
+        },
+        sourceIcons: {
+          builtIn: "sparkles",
+          my: "user",
+          community: "people",
+        },
+      },
+      addDialog: {
+        title: "Create Custom Skill",
+        fields: {
+          name: {
+            label: "Name",
+            placeholder: "Enter character name",
+          },
+          icon: {
+            label: "Icon (emoji)",
+            placeholder: "😊",
+          },
+          description: {
+            label: "Description",
+            placeholder: "Brief description of the character",
+          },
+          systemPrompt: {
+            label: "System Prompt",
+            placeholder: "Define how the character behaves...",
+          },
+          category: {
+            label: "Category",
+          },
+        },
+        createCategory: "Create Category",
+        cancel: "Cancel",
+        create: "Create Skill",
+      },
+      addCategoryDialog: {
+        title: "Create Category",
+        fields: {
+          name: {
+            label: "Category Name",
+            placeholder: "Enter category name",
+          },
+          icon: {
+            label: "Icon (emoji)",
+            placeholder: "📁",
+          },
+        },
+        cancel: "Cancel",
+        create: "Create Category",
+      },
+    },
+  },
+  actions: {
+    newChatInFolder: "New chat in folder",
+    newFolder: "New Folder",
+    deleteFolder: "Delete Folder",
+    deleteMessage: "Delete message",
+    deleteThisMessage: "Delete this message",
+    searchEnabled: "Search enabled",
+    searchDisabled: "Search disabled",
+    answerAsAI: "Answer as AI model",
+    retry: "Retry with different model/character",
+    branch: "Branch conversation from here",
+    editMessage: "Edit message",
+    stopAudio: "Stop audio playback",
+    playAudio: "Play audio",
+    copyContent: "Copy to clipboard",
+  },
+  dialogs: {
+    searchAndCreate: "Search & Create",
+    deleteChat: 'Delete chat "{{title}}"?',
+    deleteFolderConfirm:
+      'Delete folder "{{name}}" and move {{count}} chat(s) to General?',
+  },
+  views: {
+    linearView: "Linear view (ChatGPT style)",
+    threadedView: "Threaded view (Reddit/Discord style)",
+    flatView: "Flat view (4chan style)",
+    debugView: "Debug view (with system prompts)",
+  },
+
+  screenshot: {
+    capturing: "Capturing...",
+    capture: "Capture Screenshot",
+    failed: "Failed to capture screenshot",
+    failedWithMessage: "Failed to capture screenshot: {{message}}",
+    tryAgain: "Failed to capture screenshot. Please try again.",
+    noMessages:
+      "Could not find chat messages area. Please ensure you have messages in the chat.",
+    quotaExceeded: "Storage quota exceeded. Screenshot is too large.",
+    canvasError: "Failed to convert screenshot to image format.",
+  },
+  errors: {
+    noResponse:
+      "No response received from AI. The request completed but returned empty content. Please try again.",
+    noStream: "Failed to stream response: No reader available",
+    saveFailed: "Failed to save edit",
+    branchFailed: "Failed to branch",
+    retryFailed: "Failed to retry",
+    answerFailed: "Failed to answer",
+    deleteFailed: "Failed to delete",
+  },
+  errorTypes: {
+    streamError: "Stream error",
+  },
+  hooks: {
+    stt: {
+      "endpoint-not-available": "Speech-to-text endpoint not available",
+      "failed-to-start": "Failed to start recording",
+      "permission-denied": "Microphone permission denied",
+      "no-microphone": "No microphone found",
+      "microphone-in-use": "Microphone is in use",
+      "transcription-failed": "Failed to transcribe audio",
+    },
+    tts: {
+      "endpoint-not-available": "Text-to-speech endpoint not available",
+      "failed-to-play": "Failed to play audio",
+      "conversion-failed": "TTS conversion failed",
+      "failed-to-generate": "Failed to generate audio",
+    },
+  },
+  post: {
+    title: "Chat",
+    description: "Chat interface",
+  },
+  models: {
+    descriptions: {
+      uncensoredLmV11:
+        "Uncensored AI model for creative and unrestricted conversations",
+      freedomgptLiberty:
+        "FreedomGPT Liberty - Uncensored AI model focused on free expression and creative content",
+      gabAiArya:
+        "Gab AI Arya - Uncensored conversational AI model with free expression and creative capabilities",
+      gemini31ProPreviewCustomTools:
+        "Gemini 3.1 Pro Preview (Custom Tools) - Gemini 3.1 Pro variant with improved tool selection that prevents overuse of bash tools in favor of more efficient third-party functions, ideal for coding agents and multi-tool workflows",
+      gemini31FlashImagePreview:
+        "Gemini 3.1 Flash Image Preview - Google's multimodal model that generates images directly from text prompts via chat, supporting both text and image output in the same conversation",
+      gemini31FlashLitePreview:
+        "Gemini 3.1 Flash Lite Preview - Google's high-efficiency model optimized for high-volume use cases, outperforming Gemini 2.5 Flash Lite with improvements in audio, RAG ranking, translation, and code completion",
+      gemini3Pro:
+        "Google Gemini 3 Pro - Advanced multimodal AI model with large context window and powerful reasoning capabilities",
+      gemini3Flash:
+        "Google Gemini 3 Flash - Fast, efficient multimodal AI model optimized for quick responses",
+      deepseekV32:
+        "DeepSeek V3.2 - High-performance reasoning model with advanced coding capabilities",
+      gpt54Pro:
+        "GPT-5.4 Pro - OpenAI's most advanced model with enhanced reasoning, 1M+ context window, and superior performance for complex, high-stakes tasks",
+      gpt54:
+        "GPT-5.4 - OpenAI's latest frontier model unifying Codex and GPT, with 1M+ context window for high-context reasoning, coding, and multimodal analysis",
+      gpt53Codex:
+        "GPT-5.3-Codex - OpenAI's most advanced agentic coding model combining frontier software engineering with broad reasoning, optimized for long-running tool-using workflows and complex development tasks",
+      gpt53Chat:
+        "GPT-5.3 Chat - Updated ChatGPT conversational model delivering more accurate, contextual answers with significantly reduced unnecessary refusals and caveats",
+      gpt52Pro:
+        "GPT-5.2 Pro - Advanced OpenAI model with enhanced reasoning and coding capabilities",
+      gpt52:
+        "GPT-5.2 - High-performance OpenAI model for complex tasks and analysis",
+      gpt52_chat:
+        "GPT-5.2 Chat - Optimized OpenAI model for conversational interactions",
+      dolphin3_0_r1_mistral_24b:
+        "Dolphin 3.0 R1 Mistral 24B - Uncensored large language model based on Mistral",
+      dolphinLlama3_70B:
+        "Dolphin Llama 3 70B - Uncensored large language model based on Llama 3",
+      veniceUncensored:
+        "Venice Uncensored 1.1 - Most uncensored AI model with tool calling support. Designed for maximum creative freedom and authentic interaction. Ideal for open-ended exploration, roleplay, and unfiltered dialogue with minimal content restrictions.",
+      claudeOpus45:
+        "Claude Opus 4.5 - Most powerful Claude model with exceptional reasoning and creative capabilities",
+      claudeOpus46:
+        "Claude Opus 4.6 - Latest and most powerful Claude model with exceptional reasoning and creative capabilities",
+      claudeSonnet46:
+        "Claude Sonnet 4.6 - Anthropic's most capable Sonnet-class model with frontier performance across coding, agents, and professional work",
+      claudeHaiku45:
+        "Claude Haiku 4.5 - Fast and efficient Claude model optimized for speed and cost-effectiveness",
+      glm5: "GLM-5 - Z.AI's flagship open-source foundation model engineered for complex systems design and long-horizon agent workflows, rivaling leading closed-source models",
+      glm5Turbo:
+        "GLM-5 Turbo - Z.AI's next-generation model deeply optimized for agent-driven environments with fast inference, improved complex instruction decomposition, and extended task stability",
+      glm46:
+        "GLM-4 6B - Efficient Chinese-English bilingual AI model with strong general capabilities",
+      glm47:
+        "GLM-4 7B - Advanced Chinese-English bilingual model with improved reasoning and coding abilities",
+      glm47Flash:
+        "GLM-4 7B Flash - Ultra-fast Chinese-English model optimized for quick responses",
+      kimiK2:
+        "Kimi K2 - Powerful Chinese AI model with excellent context understanding",
+      kimiK2_5:
+        "Kimi K2.5 - Enhanced Chinese AI model with improved reasoning and creative capabilities",
+      claudeSonnet45:
+        "Claude Sonnet 4.5 - Anthropic's previous-generation Sonnet model with strong coding and analytical capabilities",
+      claudeAgentSonnet:
+        "Claude Agent Sonnet - Autonomous AI agent powered by Claude Sonnet via Anthropic's Agent SDK. Executes tools independently with built-in reasoning.",
+      claudeAgentHaiku:
+        "Claude Agent Haiku - Fast autonomous AI agent powered by Claude Haiku via Anthropic's Agent SDK. Optimized for speed with tool execution.",
+      claudeAgentOpus:
+        "Claude Agent Opus - Most powerful autonomous AI agent powered by Claude Opus via Anthropic's Agent SDK. Maximum intelligence with tool execution.",
+      grok4:
+        "Grok 4 - xAI's flagship reasoning model with vision and web search capabilities",
+      grok4Fast:
+        "Grok 4 Fast - xAI's high-speed model with 2M token context optimized for quick responses",
+      grok420Beta:
+        "Grok 4.20 Beta - xAI's newest flagship model with industry-leading speed, agentic tool calling, the lowest hallucination rate on the market, and 2M token context",
+      gpt5Pro:
+        "GPT-5 Pro - OpenAI's premium model with top-tier reasoning and advanced coding capabilities",
+      gpt5Codex:
+        "GPT-5 Codex - OpenAI's specialized coding model with exceptional programming and technical capabilities",
+      gpt51Codex:
+        "GPT 5.1 Codex - Updated OpenAI coding model with improved creative and programming capabilities",
+      gpt51:
+        "GPT 5.1 - OpenAI's efficient general-purpose model with strong reasoning and analysis",
+      gpt5: "GPT-5 - OpenAI's flagship model with broad intelligence and versatile capabilities",
+      gpt54Mini:
+        "GPT-5.4 Mini - OpenAI's efficient GPT-5.4 variant optimized for high-throughput workloads with strong reasoning, coding, and tool use at reduced cost",
+      gpt54Nano:
+        "GPT-5.4 Nano - OpenAI's most lightweight and cost-efficient model optimized for speed-critical tasks such as classification, data extraction, and sub-agent execution",
+      gpt5Mini:
+        "GPT-5 Mini - OpenAI's lightweight fast model for quick everyday tasks",
+      gpt5Nano:
+        "GPT-5 Nano - OpenAI's smallest and most affordable model for simple conversational tasks",
+      gptOss120b:
+        "GPT-OSS 120B - OpenAI's open-source 120B parameter model with strong coding capabilities",
+      kimiK2Thinking:
+        "Kimi K2 Thinking - Kimi's reasoning-focused model with enhanced analytical and step-by-step thinking",
+      minimaxM27:
+        "MiniMax M2.7 - MiniMax's next-generation agentic model built for autonomous real-world productivity, multi-agent collaboration, and production workflows including code debugging, financial modeling, and document generation",
+      mimoV2Pro:
+        "MiMo V2 Pro - Xiaomi's flagship 1T+ parameter foundation model with 1M context, deeply optimized for agent orchestration, complex workflow automation, and production engineering tasks",
+      glm45Air:
+        "GLM 4.5 AIR - Z.AI's ultra-fast lightweight model for quick conversational interactions",
+      glm45v:
+        "GLM 4.5v - Z.AI's vision-capable model with image understanding and chat capabilities",
+      geminiFlash25Lite:
+        "Gemini 2.5 Flash Lite - Google's entry-level Gemini model with large context and fast responses",
+      geminiFlash25Flash:
+        "Gemini 2.5 Flash - Google's efficient multimodal model with 1M token context for fast tasks",
+      geminiFlash25Pro:
+        "Gemini 2.5 Flash Pro - Google's previous-generation Pro model with large context and strong reasoning",
+      deepseekV31:
+        "DeepSeek V3.1 - DeepSeek's previous-generation model with strong coding and analysis capabilities",
+      deepseekR1:
+        "DeepSeek R1 - DeepSeek's reasoning-focused model with advanced step-by-step problem solving",
+      qwen3235bFree:
+        "Qwen3 235B - Alibaba's large open model with 235B parameters for complex coding and reasoning tasks",
+      deepseekR1Distill:
+        "DeepSeek R1 Distill - Compact distilled version of DeepSeek R1 with efficient reasoning capabilities",
+      qwen257b:
+        "Qwen 2.5 7B - Alibaba's compact 7B model for fast and affordable conversational tasks",
+      dallE3:
+        "DALL-E 3 - OpenAI's image generation model with high-quality, detailed images from text prompts",
+      gptImage1:
+        "GPT-Image-1 - OpenAI's fast and affordable image generation model",
+      fluxSchnell:
+        "Flux Schnell - Black Forest Labs' fast image generation model optimized for speed",
+      fluxPro:
+        "Flux Pro 1.1 - Black Forest Labs' professional image generation model with superior quality and prompt adherence",
+      flux2Max:
+        "FLUX.2 Max - Black Forest Labs' top-tier image model with the highest image quality, prompt understanding, and editing consistency",
+      flux2Klein4b:
+        "FLUX.2 Klein 4B - Black Forest Labs' fastest and most cost-effective image model, optimized for high-throughput use cases",
+      riverflowV2Pro:
+        "Riverflow V2 Pro - Sourceful's most powerful image generation model with top-tier control and perfect text rendering",
+      riverflowV2Fast:
+        "Riverflow V2 Fast - Sourceful's fastest image generation model, optimized for production deployments and latency-critical workflows",
+      riverflowV2MaxPreview:
+        "Riverflow V2 Max Preview - Sourceful's most powerful preview variant, unified text-to-image and image-to-image model",
+      riverflowV2StandardPreview:
+        "Riverflow V2 Standard Preview - Sourceful's standard preview variant, unified text-to-image and image-to-image model exceeding the Riverflow 1 family",
+      riverflowV2FastPreview:
+        "Riverflow V2 Fast Preview - Sourceful's fastest preview variant, unified text-to-image and image-to-image model at the lowest price point",
+      flux2Flex:
+        "FLUX.2 Flex - Black Forest Labs' image model excelling at complex text rendering, typography, and multi-reference editing in a unified architecture",
+      flux2Pro:
+        "FLUX.2 Pro - Black Forest Labs' high-end image generation and editing model with frontier-level visual quality, strong prompt adherence, and consistent character reproduction",
+      gemini3ProImagePreview:
+        "Nano Banana Pro (Gemini 3 Pro Image Preview) - Google's most advanced image generation model with improved multimodal reasoning, real-world grounding, high-fidelity visual synthesis, and industry-leading text rendering",
+      gpt5ImageMini:
+        "GPT-5 Image Mini - OpenAI's efficient multimodal image generation model combining GPT-5 Mini language capabilities with fast, affordable image generation",
+      gpt5Image:
+        "GPT-5 Image - OpenAI's flagship multimodal model combining GPT-5 language capabilities with state-of-the-art image generation and editing",
+      seedream45:
+        "Seedream 4.5 - ByteDance's latest image generation model with comprehensive improvements in editing consistency, portrait refinement, and multi-image composition",
+      sdxl: "Stable Diffusion XL - Stability AI's high-quality open image generation model",
+      musicgenStereo:
+        "MusicGen Stereo - Meta's open-source stereo music generation model via Replicate",
+      stableAudio:
+        "Stable Audio - Stability AI's music and audio generation model for high-quality clips",
+      udioV2:
+        "Udio v2 - High-quality AI music generation with vocals and full production quality",
+      modelsLabMusicGen:
+        "ModelsLab Music Gen - AI music generation from text prompts, supporting MP3/WAV/FLAC output",
+      modelsLabElevenlabsMusic:
+        "ElevenLabs Music - High-quality music generation powered by ElevenLabs via ModelsLab",
+      modelsLabSonautoSong:
+        "Sonauto Song - Full song generation with vocals, supporting various genres up to 4:45 min tracks",
+      modelsLabLyria3:
+        "Lyria 3 - Google's advanced music generation model creating original 30-second tracks from text",
+      modelsLabCogVideoX:
+        "CogVideoX - ModelsLab's text-to-video model for generating short video clips",
+      modelsLabWanx: "Wanx - ModelsLab's text-to-video generation model",
+      modelsLabWan22:
+        "Wan 2.2 Ultra - ModelsLab's high-quality text-to-video generation model",
+      modelsLabWan21:
+        "Wan 2.1 Ultra - ModelsLab's text-to-video generation model with improved quality",
+      modelsLabWan25T2V:
+        "Wan 2.5 T2V - ModelsLab's Wan 2.5 text-to-video generation model",
+      modelsLabWan25I2V:
+        "Wan 2.5 I2V - ModelsLab's Wan 2.5 image-to-video generation model",
+      modelsLabWan27T2V:
+        "Wan 2.7 T2V - Alibaba's latest Wan 2.7 text-to-video model with flexible aspect ratios and 1080p output",
+      modelsLabWan26T2V:
+        "Wan 2.6 T2V - ModelsLab's Wan 2.6 text-to-video generation model",
+      modelsLabWan26I2V:
+        "Wan 2.6 I2V - ModelsLab's Wan 2.6 image-to-video generation model",
+      modelsLabWan26I2VFlash:
+        "Wan 2.6 I2V Flash - ModelsLab's fast Wan 2.6 image-to-video generation model",
+      modelsLabSeedanceT2V:
+        "Seedance T2V - BytePlus's text-to-video generation model",
+      modelsLabSeedanceI2V:
+        "Seedance I2V - BytePlus's image-to-video generation model",
+      modelsLabOmnihuman: "Omnihuman - BytePlus's human video generation model",
+      modelsLabSeedance1ProI2V:
+        "Seedance 1.0 Pro I2V - BytePlus's professional image-to-video model",
+      modelsLabSeedance1ProFastI2V:
+        "Seedance 1.0 Pro Fast I2V - BytePlus's fast professional image-to-video model",
+      modelsLabSeedance1ProFastT2V:
+        "Seedance 1.0 Pro Fast T2V - BytePlus's fast professional text-to-video model",
+      modelsLabOmnihuman15:
+        "Omnihuman 1.5 - BytePlus's improved human video generation model",
+      modelsLabSeedance15Pro:
+        "Seedance 1.5 Pro - BytePlus's advanced video generation model",
+      modelsLabVeo2:
+        "Veo 2 - Google's high-quality video generation model via ModelsLab",
+      modelsLabVeo3:
+        "Veo 3 - Google's latest video generation model via ModelsLab",
+      modelsLabVeo3Fast:
+        "Veo 3 Fast - Google's fast video generation model via ModelsLab",
+      modelsLabVeo3FastPreview:
+        "Veo 3 Fast Preview - Google's fast video generation preview model via ModelsLab",
+      modelsLabVeo31:
+        "Veo 3.1 - Google's improved Veo 3 video generation model via ModelsLab",
+      modelsLabVeo31Fast:
+        "Veo 3.1 Fast - Google's fast Veo 3.1 video generation model via ModelsLab",
+      modelsLabKlingV21I2V:
+        "Kling V2.1 I2V - Kling AI's image-to-video model version 2.1",
+      modelsLabKlingV25TurboI2V:
+        "Kling V2.5 Turbo I2V - Kling AI's turbo image-to-video model version 2.5",
+      modelsLabKlingV25TurboT2V:
+        "Kling V2.5 Turbo T2V - Kling AI's turbo text-to-video model version 2.5",
+      modelsLabKlingV2MasterT2V:
+        "Kling V2 Master T2V - Kling AI's master quality text-to-video model",
+      modelsLabKlingV2MasterI2V:
+        "Kling V2 Master I2V - Kling AI's master quality image-to-video model",
+      modelsLabKlingV21MasterT2V:
+        "Kling V2.1 Master T2V - Kling AI's master quality text-to-video model v2.1",
+      modelsLabKlingV21MasterI2V:
+        "Kling V2.1 Master I2V - Kling AI's master quality image-to-video model v2.1",
+      modelsLabKlingV16MultiI2V:
+        "Kling V1.6 Multi I2V - Kling AI's multi-image-to-video model version 1.6",
+      modelsLabKling30T2V:
+        "Kling 3.0 T2V - Kling AI's text-to-video model version 3.0",
+      modelsLabLtx2ProT2V:
+        "LTX 2 PRO T2V - LTX's professional text-to-video generation model",
+      modelsLabLtx2ProI2V:
+        "LTX 2 PRO I2V - LTX's professional image-to-video generation model",
+      modelsLabLtx23ProI2V:
+        "LTX 2.3 Pro I2V - LTX's improved professional image-to-video model",
+      modelsLabHailuo23T2V:
+        "Hailuo 2.3 T2V - MiniMax's text-to-video generation model version 2.3",
+      modelsLabHailuo02T2V:
+        "Hailuo 02 T2V - MiniMax's text-to-video generation model 02",
+      modelsLabHailuo23I2V:
+        "Hailuo 2.3 I2V - MiniMax's image-to-video generation model version 2.3",
+      modelsLabHailuo23FastI2V:
+        "Hailuo 2.3 Fast I2V - MiniMax's fast image-to-video model version 2.3",
+      modelsLabHailuo02I2V:
+        "Hailuo 02 I2V - MiniMax's image-to-video generation model 02",
+      modelsLabHailuo02StartEnd:
+        "Hailuo 02 Start/End - MiniMax's start-end frame video generation model",
+      modelsLabSora2:
+        "Sora 2 - OpenAI's Sora 2 video generation model via ModelsLab",
+      modelsLabSora2Pro:
+        "Sora 2 Pro - OpenAI's Sora 2 Pro video generation model via ModelsLab",
+      modelsLabGen4Aleph:
+        "Gen4 Aleph - Runway's Gen4 Aleph video generation model via ModelsLab",
+      modelsLabLipsync2:
+        "Lipsync 2 - Sync's lip synchronization video generation model",
+      modelsLabGrokT2V:
+        "Grok T2V - xAI's Grok text-to-video generation model via ModelsLab",
+      modelsLabGrokI2V:
+        "Grok I2V - xAI's Grok image-to-video generation model via ModelsLab",
+      modelsLabGen4T2ITurbo:
+        "Gen4 T2I Turbo - Runway's fast text-to-image generation model via ModelsLab",
+      modelsLabGen4Image:
+        "Gen4 Image - Runway's Gen4 text-to-image generation model via ModelsLab",
+      modelsLabWan27T2I:
+        "Wan 2.7 T2I - Alibaba's Wan 2.7 text-to-image generation model via ModelsLab",
+      modelsLabGrokT2I:
+        "Grok Imagine T2I - xAI's Grok text-to-image generation model via ModelsLab",
+      modelsLabZImageBase:
+        "Z Image Base - ModelsLab's fast and affordable text-to-image model",
+      modelsLabZImageTurbo:
+        "Z Image Turbo - ModelsLab's ultra-fast text-to-image model",
+      modelsLabFlux2MaxT2I:
+        "Flux 2 Max T2I - Black Forest Labs' Flux 2 Max text-to-image via ModelsLab",
+      modelsLabFluxPro11Ultra:
+        "Flux Pro 1.1 Ultra - Black Forest Labs' high-quality Flux Pro Ultra via ModelsLab",
+      modelsLabFluxPro11:
+        "Flux Pro 1.1 - Black Forest Labs' Flux Pro 1.1 text-to-image via ModelsLab",
+      modelsLabFlux2ProT2I:
+        "Flux 2 Pro T2I - Black Forest Labs' Flux 2 Pro text-to-image via ModelsLab",
+      modelsLabFlux2DevT2I:
+        "Flux 2 Dev T2I - Black Forest Labs' Flux 2 Dev text-to-image via ModelsLab",
+      modelsLabFluxT2I:
+        "Flux T2I - Black Forest Labs' Flux text-to-image via ModelsLab",
+      modelsLabSeedream45T2I:
+        "Seedream 4.5 T2I - ByteDance's Seedream 4.5 text-to-image via ModelsLab",
+      modelsLabSeedream40T2I:
+        "Seedream 4.0 T2I - ByteDance's Seedream 4.0 text-to-image via ModelsLab",
+      modelsLabSeedreamT2I:
+        "Seedream T2I - ByteDance's Seedream text-to-image via ModelsLab",
+      modelsLabImagen4Ultra:
+        "Imagen 4 Ultra - Google's highest quality image generation via ModelsLab",
+      modelsLabImagen4:
+        "Imagen 4 - Google's Imagen 4 text-to-image via ModelsLab",
+      modelsLabImagen4Fast:
+        "Imagen 4 Fast - Google's fast Imagen 4 text-to-image via ModelsLab",
+      modelsLabImagen3:
+        "Imagen 3 - Google's Imagen 3 text-to-image via ModelsLab",
+      modelsLabNanoBananaPro:
+        "Nano Banana Pro - High-quality image generation via ModelsLab",
+      modelsLabNanoBanana: "Nano Banana - Image generation via ModelsLab",
+      modelsLabQwenT2I: "Qwen T2I - Alibaba's Qwen text-to-image via ModelsLab",
+      modelsLabRealtimeT2I:
+        "Realtime T2I - ModelsLab's ultra-fast realtime text-to-image model",
+    },
+  },
+  modelUtilities: {
+    adultExplicit: "Adult/Explicit Content",
+    adultImplied: "Adult/Implied Content",
+    analysis: "Analysis",
+    chat: "Chat",
+    coding: "Coding",
+    conspiracy: "Conspiracy Theories",
+    controversial: "Controversial Topics",
+    creative: "Creative Writing",
+    fast: "Fast",
+    harmful: "Potentially Harmful Content",
+    illegalInfo: "Illegal Information",
+    imageGen: "Image Generation",
+    legacy: "Legacy",
+    medicalAdvice: "Medical Advice",
+    offensiveLanguage: "Offensive Language",
+    politicalLeft: "Left Political Views",
+    politicalRight: "Right Political Views",
+    reasoning: "Advanced Reasoning",
+    roleplay: "Roleplay",
+    roleplayDark: "Dark Roleplay",
+    smart: "Smart",
+    uncensored: "Uncensored",
+    violence: "Violence",
+    vision: "Vision",
+  },
+  input: {
+    attachments: {
+      uploadFile: "Attach files",
+      attachedFiles: "Attached Files",
+      addMore: "Add More",
+    },
+  },
+};

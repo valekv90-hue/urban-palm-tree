@@ -1,0 +1,190 @@
+/**
+ * Setup Uninstall Repository
+ * Business logic for CLI global uninstallation
+ * Following migration guide: Repository-only logic pattern
+ */
+
+import "server-only";
+
+import { spawn } from "node:child_process";
+import { existsSync } from "node:fs";
+import { readFile } from "node:fs/promises";
+import path from "node:path";
+
+import type { ResponseType } from "next-vibe/shared/types/response.schema";
+import {
+  ErrorResponseTypes,
+  fail,
+  success,
+} from "next-vibe/shared/types/response.schema";
+import { parseError } from "next-vibe/shared/utils";
+
+import type { JwtPayloadType } from "../../../../../user/auth/types";
+import type {
+  UninstallRequestOutput,
+  UninstallResponseOutput,
+} from "./definition";
+import type { SetupUninstallT } from "./i18n";
+
+/**
+ * Setup Uninstall Repository Implementation
+ */
+export class SetupUninstallRepository {
+  static async uninstallCli(
+    data: UninstallRequestOutput,
+    user: JwtPayloadType,
+    t: SetupUninstallT,
+  ): Promise<ResponseType<UninstallResponseOutput>> {
+    // Validate user permissions for CLI uninstallation
+    if (!user?.id) {
+      return fail({
+        message: t("post.errors.unauthorized.title"),
+        errorType: ErrorResponseTypes.UNAUTHORIZED,
+        messageParams: {
+          error: t("post.errors.unauthorized.description"),
+        },
+      });
+    }
+
+    try {
+      // Check current status
+      const status = await SetupUninstallRepository.checkInstallationStatus();
+
+      if (!status.installed) {
+        return success({
+          success: true,
+          installed: false,
+          message: t("post.description"),
+        });
+      }
+
+      // Uninstall using npm unlink
+      // eslint-disable-next-line i18next/no-literal-string
+      const output = await SetupUninstallRepository.runCommand(
+        "npm",
+        ["unlink", "-g"],
+        {
+          cwd: process.cwd(),
+          verbose: data.verbose,
+        },
+      );
+
+      // Verify uninstallation
+      const newStatus =
+        await SetupUninstallRepository.checkInstallationStatus();
+
+      return success({
+        success: !newStatus.installed,
+        installed: newStatus.installed,
+        message: newStatus.installed
+          ? t("post.errors.server.description")
+          : t("post.success.description"),
+        output: data.verbose ? output : undefined,
+      });
+    } catch (error) {
+      const parsedError = parseError(error);
+      return fail({
+        message: t("post.errors.server.title"),
+        errorType: ErrorResponseTypes.INTERNAL_ERROR,
+        messageParams: {
+          error: parsedError.message,
+        },
+      });
+    }
+  }
+
+  private static async checkInstallationStatus(): Promise<{
+    installed: boolean;
+    version?: string;
+    path?: string;
+  }> {
+    try {
+      // Try to run 'which vibe' or 'where vibe' to find the installation
+      const command = process.platform === "win32" ? "where" : "which";
+      const output = await SetupUninstallRepository.runCommand(
+        command,
+        ["vibe"],
+        {
+          verbose: false,
+          ignoreErrors: true,
+        },
+      );
+
+      if (output) {
+        // Get version
+        let version: string | undefined;
+        try {
+          const packageJsonPath = path.join(process.cwd(), "package.json");
+          if (existsSync(packageJsonPath)) {
+            const packageJson = JSON.parse(
+              await readFile(packageJsonPath, "utf8"),
+            ) as {
+              version?: string;
+            };
+            version = packageJson.version;
+          }
+        } catch {
+          // Ignore version detection errors
+        }
+
+        return {
+          installed: true,
+          version,
+          path: output.trim(),
+        };
+      }
+
+      return { installed: false };
+    } catch {
+      return { installed: false };
+    }
+  }
+
+  private static async runCommand(
+    command: string,
+    args: string[],
+    options: {
+      cwd?: string;
+      verbose?: boolean;
+      ignoreErrors?: boolean;
+    } = {},
+  ): Promise<string> {
+    return await new Promise((resolve, reject) => {
+      const childProcess = spawn(command, args, {
+        cwd: options.cwd || process.cwd(),
+        stdio: options.verbose ? "inherit" : "pipe",
+        shell: false,
+        env: { NODE_ENV: "development" },
+      });
+
+      let output = "";
+      let errorOutput = "";
+
+      if (!options.verbose) {
+        childProcess.stdout?.on("data", (data: Buffer) => {
+          output += data.toString();
+        });
+
+        childProcess.stderr?.on("data", (data: Buffer) => {
+          errorOutput += data.toString();
+        });
+      }
+
+      childProcess.on("close", (code: number | null) => {
+        if (code === 0 || options.ignoreErrors) {
+          resolve(output);
+        } else {
+          reject(new Error(errorOutput || output || String(code)));
+        }
+      });
+
+      childProcess.on("error", (error: Error) => {
+        if (!options.ignoreErrors) {
+          reject(error);
+        } else {
+          resolve(String());
+        }
+      });
+    });
+  }
+}

@@ -1,0 +1,206 @@
+/**
+ * NewPage Tool - Definition
+ * Creates a new page
+ */
+
+import { z } from "zod";
+
+import { createEndpoint } from "@/app/api/[locale]/system/unified-interface/shared/endpoints/definition/create";
+import {
+  objectField,
+  requestField,
+  responseField,
+} from "@/app/api/[locale]/system/unified-interface/shared/field/utils";
+import {
+  EndpointErrorTypes,
+  FieldDataType,
+  LayoutType,
+  Methods,
+  WidgetType,
+} from "@/app/api/[locale]/system/unified-interface/shared/types/enums";
+import { UserRole } from "@/app/api/[locale]/user/user-roles/enum";
+
+import { scopedTranslation } from "../i18n";
+
+const { POST } = createEndpoint({
+  scopedTranslation,
+  method: Methods.POST,
+  path: ["browser", "new-page"],
+  title: "new-page.title",
+  description: "new-page.description",
+  category: "endpointCategories.browser",
+  icon: "file-plus",
+  tags: [
+    "new-page.tags.browserAutomation",
+    "new-page.tags.navigationAutomation",
+  ],
+
+  allowedRoles: [UserRole.ADMIN, UserRole.PRODUCTION_OFF],
+
+  fields: objectField(scopedTranslation, {
+    type: WidgetType.CONTAINER,
+    title: "new-page.form.label",
+    description: "new-page.form.description",
+    layoutType: LayoutType.GRID,
+    columns: 12,
+    usage: { request: "data", response: true },
+    children: {
+      url: requestField(scopedTranslation, {
+        type: WidgetType.FORM_FIELD,
+        fieldType: FieldDataType.TEXT,
+        label: "new-page.form.fields.url.label",
+        description: "new-page.form.fields.url.description",
+        placeholder: "new-page.form.fields.url.placeholder",
+        columns: 8,
+        schema: z.string().describe("URL to load in a new page."),
+      }),
+      background: requestField(scopedTranslation, {
+        type: WidgetType.FORM_FIELD,
+        fieldType: FieldDataType.BOOLEAN,
+        label: "new-page.form.fields.url.label",
+        description: "new-page.form.fields.url.description",
+        columns: 4,
+        schema: z
+          .boolean()
+          .optional()
+          .describe(
+            "Whether to open the page in the background without bringing it to the front. Default is false (foreground).",
+          ),
+      }),
+      isolatedContext: requestField(scopedTranslation, {
+        type: WidgetType.FORM_FIELD,
+        fieldType: FieldDataType.TEXT,
+        label: "new-page.form.fields.url.label",
+        description: "new-page.form.fields.url.description",
+        columns: 8,
+        schema: z
+          .string()
+          .optional()
+          .describe(
+            "If specified, the page is created in an isolated browser context with the given name. Pages in the same browser context share cookies and storage.",
+          ),
+      }),
+      timeout: requestField(scopedTranslation, {
+        type: WidgetType.FORM_FIELD,
+        fieldType: FieldDataType.NUMBER,
+        label: "new-page.form.fields.timeout.label",
+        description: "new-page.form.fields.timeout.description",
+        placeholder: "new-page.form.fields.timeout.placeholder",
+        columns: 4,
+        schema: z
+          .number()
+          .optional()
+          .describe(
+            "Maximum wait time in milliseconds. If set to 0, the default timeout will be used.",
+          ),
+      }),
+
+      // Response fields
+      success: responseField(scopedTranslation, {
+        type: WidgetType.TEXT,
+        content: "new-page.response.success",
+        schema: z
+          .boolean()
+          .describe("Whether the new page creation operation succeeded"),
+      }),
+      result: responseField(scopedTranslation, {
+        type: WidgetType.TEXT,
+        content: "new-page.response.result",
+        schema: z
+          .array(
+            z.object({
+              type: z.string().describe("Content type (text or image)"),
+              text: z.string().optional().describe("Text content"),
+              data: z.string().optional().describe("Base64 encoded data"),
+              mimeType: z.string().optional().describe("MIME type for data"),
+            }),
+          )
+          .optional()
+          .describe("MCP content blocks returned by the tool"),
+      }),
+      error: responseField(scopedTranslation, {
+        type: WidgetType.TEXT,
+        content: "new-page.response.error",
+        schema: z
+          .string()
+          .optional()
+          .describe("Error message if the operation failed"),
+      }),
+      executionId: responseField(scopedTranslation, {
+        type: WidgetType.TEXT,
+        content: "new-page.response.executionId",
+        schema: z
+          .string()
+          .optional()
+          .describe("Unique identifier for this execution"),
+      }),
+    },
+  }),
+  examples: {
+    requests: {
+      default: { url: "https://example.com" },
+    },
+    responses: {
+      default: {
+        success: true,
+        result: [
+          {
+            type: "text",
+            text: "# new_page response\nCreated new page at https://example.com",
+          },
+        ],
+        executionId: "exec_123",
+      },
+    },
+  },
+  errorTypes: {
+    [EndpointErrorTypes.VALIDATION_FAILED]: {
+      title: "new-page.errors.validation.title",
+      description: "new-page.errors.validation.description",
+    },
+    [EndpointErrorTypes.NETWORK_ERROR]: {
+      title: "new-page.errors.network.title",
+      description: "new-page.errors.network.description",
+    },
+    [EndpointErrorTypes.UNAUTHORIZED]: {
+      title: "new-page.errors.unauthorized.title",
+      description: "new-page.errors.unauthorized.description",
+    },
+    [EndpointErrorTypes.FORBIDDEN]: {
+      title: "new-page.errors.forbidden.title",
+      description: "new-page.errors.forbidden.description",
+    },
+    [EndpointErrorTypes.NOT_FOUND]: {
+      title: "new-page.errors.notFound.title",
+      description: "new-page.errors.notFound.description",
+    },
+    [EndpointErrorTypes.SERVER_ERROR]: {
+      title: "new-page.errors.serverError.title",
+      description: "new-page.errors.serverError.description",
+    },
+    [EndpointErrorTypes.UNKNOWN_ERROR]: {
+      title: "new-page.errors.unknown.title",
+      description: "new-page.errors.unknown.description",
+    },
+    [EndpointErrorTypes.UNSAVED_CHANGES]: {
+      title: "new-page.errors.unsavedChanges.title",
+      description: "new-page.errors.unsavedChanges.description",
+    },
+    [EndpointErrorTypes.CONFLICT]: {
+      title: "new-page.errors.conflict.title",
+      description: "new-page.errors.conflict.description",
+    },
+  },
+  successTypes: {
+    title: "new-page.success.title",
+    description: "new-page.success.description",
+  },
+});
+
+export type NewPageRequestInput = typeof POST.types.RequestInput;
+export type NewPageRequestOutput = typeof POST.types.RequestOutput;
+export type NewPageResponseInput = typeof POST.types.ResponseInput;
+export type NewPageResponseOutput = typeof POST.types.ResponseOutput;
+
+const endpoints = { POST };
+export default endpoints;

@@ -1,0 +1,915 @@
+"use client";
+
+/**
+ * Chat Input Component
+ * Main input area for sending messages with voice support
+ */
+
+import { Button } from "next-vibe-ui/ui/button";
+import { Div } from "next-vibe-ui/ui/div";
+import { Form } from "next-vibe-ui/ui/form/form";
+import { Loader2 } from "next-vibe-ui/ui/icons/Loader2";
+import { Mic } from "next-vibe-ui/ui/icons/Mic";
+import { Phone } from "next-vibe-ui/ui/icons/Phone";
+import { Send } from "next-vibe-ui/ui/icons/Send";
+import { Square } from "next-vibe-ui/ui/icons/Square";
+import { X } from "next-vibe-ui/ui/icons/X";
+import { Kbd } from "next-vibe-ui/ui/kbd";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "next-vibe-ui/ui/select";
+import { Span } from "next-vibe-ui/ui/span";
+import { Textarea } from "next-vibe-ui/ui/textarea";
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipProvider,
+  TooltipTrigger,
+} from "next-vibe-ui/ui/tooltip";
+import { P } from "next-vibe-ui/ui/typography";
+import { cn } from "next-vibe/shared/utils";
+import type { JSX } from "react";
+import { useCallback, useEffect, useMemo, useRef } from "react";
+
+import { TOUR_DATA_ATTRS } from "@/app/[locale]/threads/[...path]/_components/welcome-tour/tour-attrs";
+import {
+  DEFAULT_AUDIO_VISION_MODEL_SELECTION,
+  DEFAULT_IMAGE_VISION_MODEL_SELECTION,
+  DEFAULT_VIDEO_VISION_MODEL_SELECTION,
+} from "@/app/api/[locale]/agent/ai-stream/constants";
+import { getChatModelById } from "@/app/api/[locale]/agent/ai-stream/models";
+import {
+  ImageQuality,
+  ImageSize,
+  MusicDuration,
+  useChatInputStore,
+} from "@/app/api/[locale]/agent/ai-stream/stream/hooks/input-store";
+import { useAIStreamStore } from "@/app/api/[locale]/agent/ai-stream/stream/hooks/store";
+import { useAIStream } from "@/app/api/[locale]/agent/ai-stream/stream/hooks/use-ai-stream";
+import {
+  getBestAudioVisionModel,
+  getBestImageVisionModel,
+  getBestVideoVisionModel,
+} from "@/app/api/[locale]/agent/ai-stream/vision-models";
+import { AGENT_MESSAGE_LENGTH } from "@/app/api/[locale]/agent/chat/constants";
+import { NEW_MESSAGE_ID } from "@/app/api/[locale]/agent/chat/enum";
+import { useChatBootContext } from "@/app/api/[locale]/agent/chat/hooks/context";
+import { useChatStore } from "@/app/api/[locale]/agent/chat/hooks/store";
+import { useChatNavigationStore } from "@/app/api/[locale]/agent/chat/hooks/use-chat-navigation-store";
+import { useChatSettings } from "@/app/api/[locale]/agent/chat/settings/hooks";
+import { ChatSettingsRepositoryClient } from "@/app/api/[locale]/agent/chat/settings/repository-client";
+import messagesDefinition from "@/app/api/[locale]/agent/chat/threads/[threadId]/messages/definition";
+import {
+  useMessageOperations,
+  type MessageOperationsDeps,
+} from "@/app/api/[locale]/agent/chat/threads/[threadId]/messages/hooks/use-operations";
+import { useEnvAvailability } from "@/app/api/[locale]/agent/env-availability-context";
+import { useCredits } from "@/app/api/[locale]/credits/hooks";
+import { apiClient } from "@/app/api/[locale]/system/unified-interface/react/hooks/store";
+import { useApiMutation } from "@/app/api/[locale]/system/unified-interface/react/hooks/use-api-mutation";
+import { useApiQuery } from "@/app/api/[locale]/system/unified-interface/react/hooks/use-api-query";
+import { endpoints as cronIdEndpoints } from "@/app/api/[locale]/system/unified-interface/tasks/cron/[id]/definition";
+import {
+  useWidgetLocale,
+  useWidgetLogger,
+  useWidgetUser,
+} from "@/app/api/[locale]/system/unified-interface/unified-ui/widgets/_shared/use-widget-context";
+import { scopedTranslation as aiStreamScopedTranslation } from "../i18n";
+
+import { CallModeIndicator } from "../hooks/call-mode-indicator";
+import { FileUploadButton } from "../hooks/file-upload-button";
+import { RecordingInputArea } from "../hooks/recording-input-area";
+import {
+  getDraftKey,
+  loadDraft,
+  loadDraftAttachments,
+  saveDraft,
+  saveDraftAttachments,
+} from "../hooks/use-input-autosave";
+import { useVoiceRecording } from "../hooks/use-voice-recording";
+import { useVoiceRuntimeState } from "../hooks/voice-mode/store";
+import { Selector } from "./selector";
+import { ToolsButton } from "./tools-button";
+import { useInputHandlers } from "./use-input-handlers";
+
+interface ChatInputProps {
+  className?: string;
+}
+
+export function ChatInput({ className }: ChatInputProps): JSX.Element {
+  const user = useWidgetUser();
+  const logger = useWidgetLogger();
+  const locale = useWidgetLocale();
+
+  // Boot context
+  const bootContext = useChatBootContext();
+  const { initialSettingsData, initialSkillData } = bootContext;
+  const envAvailability = useEnvAvailability();
+
+  // Input store
+  const input = useChatInputStore((s) => s.input);
+  const rawSetInput = useChatInputStore((s) => s.setInput);
+  const attachments = useChatInputStore((s) => s.attachments);
+  const rawSetAttachments = useChatInputStore((s) => s.setAttachments);
+  const inputRef = useChatInputStore((s) => s.inputRef);
+
+  // Navigation state
+  const activeThreadId = useChatNavigationStore((s) => s.activeThreadId);
+  const currentRootFolderId = useChatNavigationStore(
+    (s) => s.currentRootFolderId,
+  );
+  const currentSubFolderId = useChatNavigationStore(
+    (s) => s.currentSubFolderId,
+  );
+
+  // Chat store
+  const isLoading = useChatStore((s) => s.isLoading);
+  const threads = useChatStore((s) => s.threads);
+  const folders = useChatStore((s) => s.folders);
+  const activeThread = activeThreadId
+    ? (threads[activeThreadId] ?? null)
+    : null;
+
+  // Settings - pass SSR initialData so no client fetch on hydration
+  const { settings, setTTSAutoplay } = useChatSettings(
+    user,
+    logger,
+    initialSettingsData,
+  );
+  const env = useEnvAvailability();
+  const defaults = ChatSettingsRepositoryClient.getDefaults(user, env);
+  const effectiveSettings = settings ?? defaults;
+  const ttsAutoplay = effectiveSettings.ttsAutoplay;
+  const selectedSkill = effectiveSettings.selectedSkill;
+  const selectedModel = effectiveSettings.selectedModel;
+
+  // Credits
+  const creditsHook = useCredits(user, logger, bootContext.initialCredits);
+  const noopDeduct = useCallback(
+    // No-op when credits hook unavailable
+    () => undefined as void,
+    [],
+  );
+  const deductCredits = creditsHook?.deductCredits ?? noopDeduct;
+
+  // Draft key - unique per thread/folder context
+  const draftKey = getDraftKey(
+    activeThreadId,
+    currentRootFolderId,
+    currentSubFolderId,
+  );
+
+  // Load draft when navigation changes (thread/folder switch)
+  const draftKeyRef = useRef(draftKey);
+  draftKeyRef.current = draftKey;
+  const loggerRef = useRef(logger);
+  loggerRef.current = logger;
+
+  // Autosave draft text when input changes (skip saves triggered by draft loads)
+  const prevInputRef = useRef(input);
+  const skipNextInputSaveRef = useRef(false);
+  useEffect(() => {
+    if (skipNextInputSaveRef.current) {
+      skipNextInputSaveRef.current = false;
+      prevInputRef.current = input;
+      return;
+    }
+    if (prevInputRef.current !== input) {
+      prevInputRef.current = input;
+      void saveDraft(draftKeyRef.current, input, loggerRef.current);
+    }
+  }, [input]);
+
+  // Autosave draft attachments when they change (skip saves triggered by draft loads)
+  const prevAttachmentsRef = useRef(attachments);
+  const skipNextAttachmentsSaveRef = useRef(false);
+  useEffect(() => {
+    if (skipNextAttachmentsSaveRef.current) {
+      skipNextAttachmentsSaveRef.current = false;
+      prevAttachmentsRef.current = attachments;
+      return;
+    }
+    if (prevAttachmentsRef.current !== attachments) {
+      prevAttachmentsRef.current = attachments;
+      void saveDraftAttachments(
+        draftKeyRef.current,
+        attachments,
+        loggerRef.current,
+      );
+    }
+  }, [attachments]);
+
+  useEffect(() => {
+    const loadDraftForContext = async (): Promise<void> => {
+      const draft = await loadDraft(draftKey, logger);
+      const draftAttachments = await loadDraftAttachments(draftKey, logger);
+      // Skip the next autosave triggered by these resets - they are loads, not user edits
+      skipNextInputSaveRef.current = true;
+      skipNextAttachmentsSaveRef.current = true;
+      // Always reset on context switch - clear stale input from previous thread
+      rawSetInput(draft);
+      rawSetAttachments(draftAttachments);
+    };
+    void loadDraftForContext();
+  }, [draftKey, logger, rawSetInput, rawSetAttachments]);
+
+  // Draft-saving wrappers (inline save for immediate feedback on user action)
+  const setInput = useCallback(
+    (newInput: string) => {
+      rawSetInput(newInput);
+      void saveDraft(draftKey, newInput, logger);
+    },
+    [rawSetInput, draftKey, logger],
+  );
+  const setAttachments = useCallback(
+    (newAttachments: File[] | ((prev: File[]) => File[])) => {
+      rawSetAttachments((prev) => {
+        const updated =
+          typeof newAttachments === "function"
+            ? newAttachments(prev)
+            : newAttachments;
+        void saveDraftAttachments(draftKey, updated, logger);
+        return updated;
+      });
+    },
+    [rawSetAttachments, draftKey, logger],
+  );
+
+  // AI stream - destructure callbacks directly so they are stable useCallback refs
+  const { startStream: aiStartStream, cancelStream: aiCancelStream } =
+    useAIStream();
+
+  // Streaming state from navigation store
+  const isStreaming = useChatNavigationStore((s) => s.isStreaming);
+
+  // leafMessageId from nav store (set by messages widget on branch switch, syncs URL)
+  const leafMessageId = useChatNavigationStore((s) => s.leafMessageId);
+
+  // Memoize settings object to avoid new reference on every render
+  const messageOpSettings: MessageOperationsDeps["settings"] = useMemo(
+    () =>
+      ({
+        selectedModel: effectiveSettings.selectedModel ?? null,
+        selectedSkill: effectiveSettings.selectedSkill,
+        availableTools: effectiveSettings.availableTools,
+        pinnedTools: effectiveSettings.pinnedTools,
+        ttsAutoplay: effectiveSettings.ttsAutoplay,
+        voiceModelSelection: effectiveSettings.voiceModelSelection,
+      }) satisfies MessageOperationsDeps["settings"],
+    [
+      effectiveSettings.selectedModel,
+      effectiveSettings.selectedSkill,
+      effectiveSettings.availableTools,
+      effectiveSettings.pinnedTools,
+      effectiveSettings.ttsAutoplay,
+      effectiveSettings.voiceModelSelection,
+    ],
+  );
+
+  const messageOpsDeps = useMemo(() => {
+    return {
+      startStream: aiStartStream,
+      cancelStream: aiCancelStream,
+      activeThreadId,
+      currentRootFolderId,
+      currentSubFolderId,
+      leafMessageId,
+      settings: messageOpSettings,
+    } satisfies MessageOperationsDeps;
+  }, [
+    aiStartStream,
+    aiCancelStream,
+    activeThreadId,
+    currentRootFolderId,
+    currentSubFolderId,
+    leafMessageId,
+    messageOpSettings,
+  ]);
+
+  // Message operations
+  const messageOps = useMessageOperations(messageOpsDeps);
+
+  // Forward sendMessage - streaming state is managed optimistically in useInputHandlers
+  const sendMessageWithStreamNotify = messageOps.sendMessage;
+
+  // Input handlers
+  const inputHandlers = useInputHandlers({
+    input,
+    attachments,
+    isLoading,
+    sendMessage: sendMessageWithStreamNotify,
+    setInput,
+    locale,
+    logger,
+    draftKey,
+  });
+  const { handleSubmit, submitWithContent, submitWithAudio, handleKeyDown } =
+    inputHandlers;
+  const stopGeneration = messageOps.stopGeneration;
+
+  // Permissions
+  const rootFolderPermissions = bootContext.rootFolderPermissions;
+  const canPost = useMemo(() => {
+    if (activeThread) {
+      return activeThread.canPost ?? true;
+    }
+    if (currentSubFolderId) {
+      const currentFolder = folders[currentSubFolderId];
+      return currentFolder?.canCreateThread ?? true;
+    }
+    return rootFolderPermissions.canCreateThread;
+  }, [activeThread, currentSubFolderId, folders, rootFolderPermissions]);
+  const noPermissionReason = undefined; // Simplified - full logic can be restored later
+
+  const { t } = aiStreamScopedTranslation.scopedT(locale);
+  const voiceRuntime = useVoiceRuntimeState();
+  const voiceUnconfigured = !envAvailability.voice;
+
+  const currentModel = getChatModelById(selectedModel);
+  const modelSupportsTools = currentModel?.supportsTools ?? false;
+  const isInputDisabled = isLoading || !canPost;
+
+  // Model-type-aware UI
+  // Chat stream pipeline only handles chat models; image/audio go through separate endpoints.
+  // Use outputs[] capability flags instead of the removed modelRole field.
+  const isImageModel =
+    currentModel?.outputs?.includes("image") === true &&
+    currentModel?.outputs?.includes("text") !== true;
+  // Audio-gen models never reach the chat stream pipeline - always false here.
+  const isAudioModel = false;
+  // isGenerativeModel: pure generator - no streaming conversation, hides voice/call mode
+  const isGenerativeModel = isImageModel || isAudioModel;
+  // Show image size/quality settings only for image-only output models
+  const hasImageOutputSettings =
+    currentModel?.outputs?.includes("image") === true &&
+    currentModel?.outputs?.includes("text") !== true;
+  // Determine which file types can be uploaded based on model capability OR bridge model availability.
+  // If the current model natively accepts the modality, allow upload directly.
+  // Otherwise, check if a bridge model (vision/STT) is available to convert the upload.
+  const canAcceptImages =
+    currentModel?.inputs?.includes("image") === true ||
+    !!getBestImageVisionModel(
+      effectiveSettings.imageVisionModelSelection ??
+        DEFAULT_IMAGE_VISION_MODEL_SELECTION,
+      user,
+      env,
+    );
+  const canAcceptVideo =
+    currentModel?.inputs?.includes("video") === true ||
+    !!getBestVideoVisionModel(
+      effectiveSettings.videoVisionModelSelection ??
+        DEFAULT_VIDEO_VISION_MODEL_SELECTION,
+      user,
+      env,
+    );
+  const canAcceptAudio =
+    currentModel?.inputs?.includes("audio") === true ||
+    !!getBestAudioVisionModel(
+      effectiveSettings.audioVisionModelSelection ??
+        DEFAULT_AUDIO_VISION_MODEL_SELECTION,
+      user,
+      env,
+    );
+
+  // Build dynamic accept string: always include documents, conditionally include media
+  const acceptParts = useMemo(() => {
+    const parts: string[] = [];
+    if (canAcceptImages) {
+      parts.push("image/*");
+    }
+    if (canAcceptVideo) {
+      parts.push("video/*");
+    }
+    if (canAcceptAudio) {
+      parts.push("audio/*");
+    }
+    // Documents are always accepted (text modality)
+    parts.push("application/pdf", "text/*", ".doc", ".docx", ".xls", ".xlsx");
+    return parts.join(",");
+  }, [canAcceptImages, canAcceptVideo, canAcceptAudio]);
+
+  const showFileUpload =
+    !isGenerativeModel || currentModel?.inputs?.includes("image") === true;
+
+  // Generation settings from store
+  const imageSize = useChatInputStore((s) => s.imageSize);
+  const imageQuality = useChatInputStore((s) => s.imageQuality);
+  const musicDuration = useChatInputStore((s) => s.musicDuration);
+  const setImageSize = useChatInputStore((s) => s.setImageSize);
+  const setImageQuality = useChatInputStore((s) => s.setImageQuality);
+  const setMusicDuration = useChatInputStore((s) => s.setMusicDuration);
+
+  // Aborting state - user clicked cancel but STREAM_FINISHED hasn't arrived yet
+  const isAborting = useAIStreamStore((s) =>
+    activeThreadId ? s.isAborting(activeThreadId) : false,
+  );
+
+  // Background tasks for this thread (wakeUp tasks still pending/running)
+  const messagesQuery = useApiQuery({
+    endpoint: messagesDefinition.GET,
+    urlPathParams: activeThreadId
+      ? { threadId: activeThreadId }
+      : { threadId: "" },
+    requestData: { rootFolderId: currentRootFolderId },
+    logger,
+    user,
+    options: {
+      enabled: !!activeThreadId && activeThreadId !== NEW_MESSAGE_ID,
+    },
+  });
+  const backgroundTasks = messagesQuery.data?.backgroundTasks ?? [];
+
+  const deleteTaskMutation = useApiMutation(
+    cronIdEndpoints.DELETE,
+    logger,
+    user,
+  );
+  const handleCancelBackgroundTask = useCallback(
+    (taskId: string) => {
+      void deleteTaskMutation
+        .mutateAsync({ urlPathParams: { id: taskId } })
+        .then(() => {
+          if (!activeThreadId) {
+            return;
+          }
+          apiClient.updateEndpointData(
+            messagesDefinition.GET,
+            logger,
+            (old) => {
+              if (!old?.success) {
+                return old;
+              }
+              return {
+                ...old,
+                data: {
+                  ...old.data,
+                  backgroundTasks: old.data.backgroundTasks.filter(
+                    (task) => task.id !== taskId,
+                  ),
+                },
+              };
+            },
+            {
+              urlPathParams: { threadId: activeThreadId },
+              requestData: { rootFolderId: currentRootFolderId },
+            },
+          );
+          return undefined;
+        });
+    },
+    [deleteTaskMutation, activeThreadId, currentRootFolderId, logger],
+  );
+
+  // Show stop button when streaming OR when TTS is playing OR when aborting OR when waiting.
+  // isStreaming from navigation store is the authoritative signal.
+  const isActivelyStreaming = isLoading || isStreaming;
+  const isWaiting = useAIStreamStore((s) =>
+    activeThreadId ? s.isWaiting(activeThreadId) : false,
+  );
+  const showStopButton =
+    isActivelyStreaming || isAborting || isWaiting || voiceRuntime.isSpeaking;
+
+  // Voice recording state
+  const voice = useVoiceRecording({
+    user,
+    currentValue: input,
+    onValueChange: setInput,
+    onSubmitText: submitWithContent,
+    onSubmitAudio: submitWithAudio,
+    deductCredits,
+    logger,
+    locale,
+  });
+
+  // Stable callbacks for child components
+  const handleRemoveFile = useCallback(
+    (index: number) => {
+      setAttachments((prev) => {
+        const updated = [...prev];
+        updated.splice(index, 1);
+        return updated;
+      });
+    },
+    [setAttachments],
+  );
+
+  const handleSendVoice = useCallback(
+    () => void voice.submitAudioDirectly(),
+    [voice],
+  );
+
+  // Smart send: in STT mode uses voice.submitVoice(), otherwise normal submit
+  const handleSmartSend = useCallback(() => {
+    if (voice.isRecording || voice.isProcessing) {
+      void voice.submitVoice();
+    } else {
+      void handleSubmit();
+    }
+  }, [voice, handleSubmit]);
+
+  const handleToggleCallMode = useCallback(
+    () => !voiceUnconfigured && setTTSAutoplay(!ttsAutoplay),
+    [voiceUnconfigured, setTTSAutoplay, ttsAutoplay],
+  );
+
+  const handleStartRecording = useCallback(
+    () => !voiceUnconfigured && void voice.startRecording(),
+    [voiceUnconfigured, voice],
+  );
+
+  // UI state
+  const showMicButton =
+    !voice.isRecording && !voice.isProcessing && !showStopButton;
+  const showTextarea = !voice.isRecording && !voice.isProcessing;
+
+  return (
+    <Form
+      onSubmit={handleSubmit}
+      className={cn(
+        "@container",
+        "p-2 @sm:p-3 @md:p-4 backdrop-blur",
+        "border border-border rounded-t-lg",
+        ttsAutoplay
+          ? "bg-green-100/70 dark:bg-green-950/70 border-green-300 dark:border-green-800"
+          : "bg-blue-200/70 dark:bg-blue-950/70",
+        className,
+      )}
+    >
+      {/* Call mode indicator */}
+      <CallModeIndicator show={ttsAutoplay} locale={locale} />
+
+      {/* Recording modal */}
+      <RecordingInputArea
+        isRecording={voice.isRecording}
+        isPaused={voice.isPaused}
+        isProcessing={voice.isProcessing}
+        stream={voice.stream}
+        hasExistingInput={voice.hasExistingInput}
+        onCancel={voice.cancelRecording}
+        onTogglePause={voice.togglePause}
+        onTranscribeToInput={voice.transcribeToInput}
+        onSendVoice={handleSendVoice}
+        locale={locale}
+      />
+
+      {/* Input area */}
+      {showTextarea && (
+        <Div
+          className="relative mb-2 @sm:mb-3"
+          data-tour={TOUR_DATA_ATTRS.CHAT_INPUT}
+        >
+          <Textarea
+            ref={inputRef}
+            value={input}
+            onChange={(e) => setInput(e.target.value)}
+            onKeyDown={handleKeyDown}
+            onPaste={(e) => {
+              // Handle image paste from clipboard
+              const items = e.clipboardData?.items;
+              if (!items) {
+                return;
+              }
+
+              for (const item of items) {
+                if (item.type.startsWith("image/")) {
+                  e.preventDefault();
+                  const file = item.getAsFile();
+                  if (file) {
+                    setAttachments((prev) => [...prev, file]);
+                    logger.debug("Image pasted from clipboard", {
+                      filename: file.name,
+                      type: file.type,
+                      size: file.size,
+                    });
+                  }
+                  break;
+                }
+              }
+            }}
+            disabled={isInputDisabled}
+            placeholder=""
+            className="px-0 text-base pl-3"
+            variant="ghost"
+            rows={2}
+            maxLength={AGENT_MESSAGE_LENGTH}
+            title={canPost ? undefined : noPermissionReason}
+          />
+
+          {/* Hint overlay */}
+          {!input && canPost && (
+            <Div className="absolute inset-0 pl-3 pr-3 pointer-events-none hidden @sm:flex flex-col justify-between pb-1">
+              <Div className="text-sm text-muted-foreground/70 pt-2">
+                {isImageModel
+                  ? t("input.imagePlaceholder")
+                  : isAudioModel
+                    ? t("input.audioPlaceholder")
+                    : t("input.placeholder")}
+              </Div>
+              {!isGenerativeModel && (
+                <Div className="flex items-center gap-2 text-[11px] text-muted-foreground/40">
+                  <Span>
+                    <Kbd className="px-1 py-px bg-muted/50 rounded text-[10px] font-sans">
+                      {t("input.keyboardShortcuts.enter")}
+                    </Kbd>{" "}
+                    {t("input.keyboardShortcuts.toSend")}
+                  </Span>
+                  <Span className="opacity-30">{"/"}</Span>
+                  <Span>
+                    <Kbd className="px-1 py-px bg-muted/50 rounded text-[10px] font-sans">
+                      {t("input.keyboardShortcuts.shiftEnter")}
+                    </Kbd>{" "}
+                    {t("input.keyboardShortcuts.forNewLine")}
+                  </Span>
+                  <Span className="opacity-30">{"/"}</Span>
+                  <Span>
+                    <Kbd className="px-1 py-px bg-muted/50 rounded text-[10px] font-sans">
+                      {t("input.keyboardShortcuts.ctrlV")}
+                    </Kbd>{" "}
+                    {t("input.keyboardShortcuts.orPasteFiles")}
+                  </Span>
+                </Div>
+              )}
+            </Div>
+          )}
+
+          {/* No permission message */}
+          {!canPost && (
+            <Div className="absolute pl-3 top-2 left-0 pointer-events-none text-sm text-destructive">
+              {noPermissionReason || t("input.noPermission")}
+            </Div>
+          )}
+        </Div>
+      )}
+
+      {/* Generation settings row - only for models that accept size/quality params */}
+      {hasImageOutputSettings && (
+        <Div className="flex items-center gap-2 mb-2 flex-wrap">
+          <Select value={imageSize} onValueChange={setImageSize}>
+            <SelectTrigger className="h-7 text-xs w-auto min-w-[9rem]">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value={ImageSize.SQUARE_1024}>
+                {t("imageGen.sizeSquare")}
+              </SelectItem>
+              <SelectItem value={ImageSize.LANDSCAPE_1792}>
+                {t("imageGen.sizeLandscape")}
+              </SelectItem>
+              <SelectItem value={ImageSize.PORTRAIT_1792}>
+                {t("imageGen.sizePortrait")}
+              </SelectItem>
+            </SelectContent>
+          </Select>
+          <Select value={imageQuality} onValueChange={setImageQuality}>
+            <SelectTrigger className="h-7 text-xs w-auto min-w-[7rem]">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value={ImageQuality.STANDARD}>
+                {t("imageGen.qualityStandard")}
+              </SelectItem>
+              <SelectItem value={ImageQuality.HD}>
+                {t("imageGen.qualityHD")}
+              </SelectItem>
+            </SelectContent>
+          </Select>
+        </Div>
+      )}
+      {isAudioModel && (
+        <Div className="flex items-center gap-2 mb-2">
+          <Select value={musicDuration} onValueChange={setMusicDuration}>
+            <SelectTrigger className="h-7 text-xs w-auto min-w-[7rem]">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value={MusicDuration.SHORT}>
+                {t("audioGen.durationShort")}
+              </SelectItem>
+              <SelectItem value={MusicDuration.MEDIUM}>
+                {t("audioGen.durationMedium")}
+              </SelectItem>
+              <SelectItem value={MusicDuration.LONG}>
+                {t("audioGen.durationLong")}
+              </SelectItem>
+            </SelectContent>
+          </Select>
+        </Div>
+      )}
+
+      {/* Background tasks banner */}
+      {backgroundTasks.length > 0 && (
+        <Div className="flex flex-col gap-1 mb-2">
+          {backgroundTasks.map(
+            (task: {
+              id: string;
+              displayName: string;
+              toolCallId: string | null;
+            }) => (
+              <Div
+                key={task.id}
+                className="flex items-center justify-between gap-2 px-2 py-1 rounded text-xs bg-violet-500/10 text-violet-600 dark:text-violet-400"
+              >
+                <Div className="flex items-center gap-1.5 min-w-0">
+                  <Loader2 className="h-3 w-3 animate-spin shrink-0" />
+                  <Span className="truncate">{task.displayName}</Span>
+                </Div>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  className="h-5 w-5 p-0 shrink-0 text-violet-600 dark:text-violet-400 hover:text-destructive"
+                  onClick={() => handleCancelBackgroundTask(task.id)}
+                >
+                  <X className="h-3 w-3" />
+                </Button>
+              </Div>
+            ),
+          )}
+        </Div>
+      )}
+
+      {/* Controls */}
+      <Div className="flex flex-row items-center gap-1 @sm:gap-1.5 @md:gap-2 flex-nowrap">
+        {/* Left: Selector + Tools + File Upload */}
+        <Div className="flex flex-row items-center gap-0.5 @sm:gap-1 @md:gap-1.5 flex-1 min-w-0">
+          <Selector
+            skillId={selectedSkill}
+            modelId={selectedModel}
+            locale={locale}
+            buttonClassName="px-1.5 @sm:px-2 @md:px-3 min-h-8 h-8 @sm:min-h-9 @sm:h-9"
+            initialSkillData={initialSkillData}
+          />
+
+          {modelSupportsTools && (
+            <ToolsButton disabled={isLoading} locale={locale} />
+          )}
+
+          {showFileUpload && (
+            <FileUploadButton
+              disabled={isInputDisabled}
+              locale={locale}
+              attachments={attachments}
+              onFilesSelected={setAttachments}
+              onRemoveFile={handleRemoveFile}
+              accept={acceptParts}
+            />
+          )}
+        </Div>
+
+        {/* Right: Call Mode + Mic + Send/Stop */}
+        <Div className="flex flex-row items-center gap-0.5 shrink-0">
+          {/* Call mode toggle - hidden for image/audio models */}
+          {!isGenerativeModel && (
+            <TooltipProvider>
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <Button
+                    type="button"
+                    size="icon"
+                    variant={
+                      ttsAutoplay && !voiceUnconfigured ? "default" : "ghost"
+                    }
+                    onClick={handleToggleCallMode}
+                    className={cn(
+                      "h-8 w-8 @sm:h-9 @sm:w-9",
+                      !voiceUnconfigured &&
+                        ttsAutoplay &&
+                        "bg-green-600 hover:bg-green-700 dark:bg-green-600 dark:hover:bg-green-500",
+                      voiceUnconfigured && "opacity-50 cursor-not-allowed",
+                    )}
+                    data-tour={TOUR_DATA_ATTRS.CALL_MODE_BUTTON}
+                  >
+                    <Phone className="h-4 w-4" />
+                  </Button>
+                </TooltipTrigger>
+                <TooltipContent
+                  className={voiceUnconfigured ? "max-w-xs text-xs" : undefined}
+                >
+                  {voiceUnconfigured ? (
+                    <>
+                      <P className="font-semibold mb-1">
+                        {t("voiceMode.unconfiguredTitle")}
+                      </P>
+                      <P>{t("voiceMode.unconfiguredDescription")}</P>
+                      <P className="mt-1 font-mono text-[10px] opacity-80">
+                        EDEN_AI_API_KEY
+                      </P>
+                    </>
+                  ) : ttsAutoplay ? (
+                    t("voiceMode.callModeDescription")
+                  ) : (
+                    t("voiceMode.callMode")
+                  )}
+                </TooltipContent>
+              </Tooltip>
+            </TooltipProvider>
+          )}
+
+          {/* Mic button */}
+          {showMicButton && (
+            <TooltipProvider>
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <Button
+                    type="button"
+                    size="icon"
+                    variant="ghost"
+                    disabled={!canPost || voiceUnconfigured}
+                    onClick={handleStartRecording}
+                    className={cn(
+                      "h-8 w-8 @sm:h-9 @sm:w-9",
+                      voiceUnconfigured && "opacity-50 cursor-not-allowed",
+                    )}
+                    data-tour={TOUR_DATA_ATTRS.SPEECH_INPUT}
+                  >
+                    <Mic className="h-4 w-4" />
+                  </Button>
+                </TooltipTrigger>
+                <TooltipContent
+                  className={voiceUnconfigured ? "max-w-xs text-xs" : undefined}
+                >
+                  {voiceUnconfigured ? (
+                    <>
+                      <P className="font-semibold mb-1">
+                        {t("voiceMode.unconfiguredTitle")}
+                      </P>
+                      <P>{t("voiceMode.unconfiguredDescription")}</P>
+                      <P className="mt-1 font-mono text-[10px] opacity-80">
+                        EDEN_AI_API_KEY
+                      </P>
+                    </>
+                  ) : (
+                    t("voiceMode.tapToRecord")
+                  )}
+                </TooltipContent>
+              </Tooltip>
+            </TooltipProvider>
+          )}
+
+          {/* Send / Stop button */}
+          {showStopButton ? (
+            <TooltipProvider>
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <Button
+                    type="button"
+                    size="icon"
+                    variant={isAborting ? "outline" : "destructive"}
+                    onClick={isAborting ? undefined : stopGeneration}
+                    disabled={isAborting}
+                    className="h-8 w-8 @sm:h-9 @sm:w-9"
+                  >
+                    {isAborting ? (
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                    ) : (
+                      <Square className="h-3.5 w-3.5 fill-current" />
+                    )}
+                  </Button>
+                </TooltipTrigger>
+                <TooltipContent>
+                  {isAborting
+                    ? t("actions.cancellingGeneration")
+                    : t("actions.stopGeneration")}
+                </TooltipContent>
+              </Tooltip>
+            </TooltipProvider>
+          ) : (
+            <TooltipProvider>
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <Button
+                    type="button"
+                    size="icon"
+                    variant="default"
+                    disabled={
+                      !canPost ||
+                      (!input.trim() &&
+                        !voice.isRecording &&
+                        !voice.isProcessing)
+                    }
+                    onClick={handleSmartSend}
+                    className="h-8 w-8 @sm:h-9 @sm:w-9"
+                  >
+                    <Send className="h-4 w-4" />
+                  </Button>
+                </TooltipTrigger>
+                <TooltipContent>{t("actions.sendMessage")}</TooltipContent>
+              </Tooltip>
+            </TooltipProvider>
+          )}
+        </Div>
+      </Div>
+
+      {/* Error display */}
+      {voice.error && (
+        <Div className="mt-2 px-2 py-1 bg-destructive/10 border border-destructive/20 rounded text-sm text-destructive">
+          {voice.error}
+        </Div>
+      )}
+    </Form>
+  );
+}
