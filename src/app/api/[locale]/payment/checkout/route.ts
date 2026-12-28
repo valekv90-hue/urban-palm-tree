@@ -1,0 +1,42 @@
+/**
+ * Subscription Checkout API Route
+ * Creates Stripe checkout sessions for subscription plans
+ */
+
+import "server-only";
+
+import { endpointsHandler } from "@/app/api/[locale]/system/unified-interface/shared/endpoints/route/multi";
+import { Methods } from "@/app/api/[locale]/system/unified-interface/shared/types/enums";
+
+import { BillingInterval } from "../../subscription/enum";
+import endpoints from "./definition";
+import { SubscriptionCheckoutRepository } from "./repository";
+
+export const { POST, tools } = endpointsHandler({
+  endpoint: endpoints,
+  [Methods.POST]: {
+    handler: async ({ data, user, locale, logger, t }) => {
+      logger.info("Creating subscription checkout session", {
+        planId: data.planId,
+        billingInterval: data.billingInterval,
+        userId: user?.id,
+        locale,
+      });
+
+      // Ensure required fields have defaults
+      const requestData = {
+        ...data,
+        billingInterval: data.billingInterval ?? BillingInterval.MONTHLY,
+      };
+
+      // Delegate to repository for business logic and data access
+      return await SubscriptionCheckoutRepository.createCheckoutSession(
+        requestData,
+        user,
+        locale,
+        logger,
+        t,
+      );
+    },
+  },
+});

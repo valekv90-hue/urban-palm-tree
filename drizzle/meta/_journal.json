@@ -1,0 +1,616 @@
+{
+  "version": "7",
+  "dialect": "postgresql",
+  "entries": [
+    {
+      "idx": 0,
+      "version": "7",
+      "when": 1762543061243,
+      "tag": "20251107191741_groovy_misty_knight",
+      "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "7",
+      "when": 1763382867395,
+      "tag": "20251117123427_shiny_vin_gonzales",
+      "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1763723406789,
+      "tag": "20251121111006_oval_swordsman",
+      "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1764025920626,
+      "tag": "20251124231200_aspiring_golden_guardian",
+      "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1764340536474,
+      "tag": "20251128143536_broad_meteorite",
+      "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1764505505468,
+      "tag": "20251130122505_odd_speedball",
+      "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1764630776043,
+      "tag": "20251201231256_silly_dark_beast",
+      "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1764687113023,
+      "tag": "20251202145153_glossy_cobalt_man",
+      "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1764770720090,
+      "tag": "20251203140520_third_ares",
+      "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1764791540000,
+      "tag": "20251203193220_update_jsonb_roles",
+      "breakpoints": true,
+      "prevSnapshot": "20251203140520"
+    },
+    {
+      "idx": 10,
+      "version": "7",
+      "when": 1764868154953,
+      "tag": "20251204170914_sharp_zuras",
+      "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "7",
+      "when": 1765370586523,
+      "tag": "20251210124306_sudden_blue_blade",
+      "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "7",
+      "when": 1765833368651,
+      "tag": "20251215211608_absurd_alice",
+      "breakpoints": true
+    },
+    {
+      "idx": 13,
+      "version": "7",
+      "when": 1766448705039,
+      "tag": "20251223001145_fat_thor",
+      "breakpoints": true
+    },
+    {
+      "idx": 14,
+      "version": "7",
+      "when": 1766957768582,
+      "tag": "20251228213608_hard_quicksilver",
+      "breakpoints": true
+    },
+    {
+      "idx": 15,
+      "version": "7",
+      "when": 1767287988751,
+      "tag": "20260101171948_worried_maria_hill",
+      "breakpoints": true
+    },
+    {
+      "idx": 16,
+      "version": "7",
+      "when": 1767397501360,
+      "tag": "20260102234501_light_adam_warlock",
+      "breakpoints": true
+    },
+    {
+      "idx": 17,
+      "version": "7",
+      "when": 1767664199383,
+      "tag": "20260106014959_slow_mathemanic",
+      "breakpoints": true
+    },
+    {
+      "idx": 18,
+      "version": "7",
+      "when": 1769559153298,
+      "tag": "20260128001233_woozy_xavin",
+      "breakpoints": true
+    },
+    {
+      "idx": 19,
+      "version": "7",
+      "when": 1770766228069,
+      "tag": "20260210233028_productive_abomination",
+      "breakpoints": true
+    },
+    {
+      "idx": 20,
+      "version": "7",
+      "when": 1770838995177,
+      "tag": "20260211194315_silent_jazinda",
+      "breakpoints": true
+    },
+    {
+      "idx": 21,
+      "version": "7",
+      "when": 1771377160600,
+      "tag": "20260218011240_furry_the_twelve",
+      "breakpoints": true
+    },
+    {
+      "idx": 22,
+      "version": "7",
+      "when": 1771591237805,
+      "tag": "20260220124037_gifted_toxin",
+      "breakpoints": true
+    },
+    {
+      "idx": 23,
+      "version": "7",
+      "when": 1771699194646,
+      "tag": "20260221183954_amused_khan",
+      "breakpoints": true
+    },
+    {
+      "idx": 24,
+      "version": "7",
+      "when": 1771707144594,
+      "tag": "20260221205224_watery_whizzer",
+      "breakpoints": true
+    },
+    {
+      "idx": 25,
+      "version": "7",
+      "when": 1771710904436,
+      "tag": "20260221215504_absurd_nick_fury",
+      "breakpoints": true
+    },
+    {
+      "idx": 26,
+      "version": "7",
+      "when": 1771720507643,
+      "tag": "20260222003507_bent_network",
+      "breakpoints": true
+    },
+    {
+      "idx": 27,
+      "version": "7",
+      "when": 1771859717817,
+      "tag": "20260223151517_ambitious_tinkerer",
+      "breakpoints": true
+    },
+    {
+      "idx": 28,
+      "version": "7",
+      "when": 1771873311494,
+      "tag": "20260223190151_smart_punisher",
+      "breakpoints": true
+    },
+    {
+      "idx": 29,
+      "version": "7",
+      "when": 1771886082833,
+      "tag": "20260223223442_striped_sunset_bain",
+      "breakpoints": true
+    },
+    {
+      "idx": 30,
+      "version": "7",
+      "when": 1772055459000,
+      "tag": "20260224135739_migrate_legacy_enums",
+      "breakpoints": true
+    },
+    {
+      "idx": 31,
+      "version": "7",
+      "when": 1772115268000,
+      "tag": "20260224211428_migrate_remaining_legacy_enums",
+      "breakpoints": true
+    },
+    {
+      "idx": 32,
+      "version": "7",
+      "when": 1772115268001,
+      "tag": "20260224224832_lucky_moira_mactaggert",
+      "breakpoints": true
+    },
+    {
+      "idx": 33,
+      "version": "7",
+      "when": 1772115268002,
+      "tag": "20260225203900_brave_ironclad",
+      "breakpoints": true
+    },
+    {
+      "idx": 34,
+      "version": "7",
+      "when": 1772115268003,
+      "tag": "20260226122626_plain_nick_fury",
+      "breakpoints": true
+    },
+    {
+      "idx": 35,
+      "version": "7",
+      "when": 1772118228253,
+      "tag": "20260226150348_curly_sauron",
+      "breakpoints": true
+    },
+    {
+      "idx": 36,
+      "version": "7",
+      "when": 1772123270161,
+      "tag": "20260226162750_lying_vanisher",
+      "breakpoints": true
+    },
+    {
+      "idx": 37,
+      "version": "7",
+      "when": 1772137373716,
+      "tag": "20260226202253_short_logan",
+      "breakpoints": true
+    },
+    {
+      "idx": 38,
+      "version": "7",
+      "when": 1772138498610,
+      "tag": "20260226204138_broad_madelyne_pryor",
+      "breakpoints": true
+    },
+    {
+      "idx": 39,
+      "version": "7",
+      "when": 1772143200000,
+      "tag": "20260226210000_drop_route_id_unique",
+      "breakpoints": true
+    },
+    {
+      "idx": 40,
+      "version": "7",
+      "when": 1772144044582,
+      "tag": "20260226221404_romantic_amphibian",
+      "breakpoints": true
+    },
+    {
+      "idx": 41,
+      "version": "7",
+      "when": 1772229139808,
+      "tag": "20260227215219_flippant_nicolaos",
+      "breakpoints": true
+    },
+    {
+      "idx": 42,
+      "version": "7",
+      "when": 1772290359534,
+      "tag": "20260228145239_vengeful_virginia_dare",
+      "breakpoints": true
+    },
+    {
+      "idx": 43,
+      "version": "7",
+      "when": 1772532947681,
+      "tag": "20260303101547_sleepy_songbird",
+      "breakpoints": true
+    },
+    {
+      "idx": 44,
+      "version": "7",
+      "when": 1772623944210,
+      "tag": "20260304113224_abnormal_masque",
+      "breakpoints": true
+    },
+    {
+      "idx": 45,
+      "version": "7",
+      "when": 1772637124986,
+      "tag": "20260304151204_wakeful_saracen",
+      "breakpoints": true
+    },
+    {
+      "idx": 46,
+      "version": "7",
+      "when": 1772655478298,
+      "tag": "20260304201758_left_blockbuster",
+      "breakpoints": true
+    },
+    {
+      "idx": 47,
+      "version": "7",
+      "when": 1772723988878,
+      "tag": "20260305151948_premium_wallflower",
+      "breakpoints": true
+    },
+    {
+      "idx": 48,
+      "version": "7",
+      "when": 1772894327495,
+      "tag": "20260307143847_dizzy_mimic",
+      "breakpoints": true
+    },
+    {
+      "idx": 49,
+      "version": "7",
+      "when": 1772900495957,
+      "tag": "20260307162135_messy_madame_hydra",
+      "breakpoints": true
+    },
+    {
+      "idx": 50,
+      "version": "7",
+      "when": 1772919751755,
+      "tag": "20260307214231_powerful_chronomancer",
+      "breakpoints": true
+    },
+    {
+      "idx": 51,
+      "version": "7",
+      "when": 1772923133764,
+      "tag": "20260307223853_puzzling_jackpot",
+      "breakpoints": true
+    },
+    {
+      "idx": 52,
+      "version": "7",
+      "when": 1772929838642,
+      "tag": "20260308003038_thankful_raza",
+      "breakpoints": true
+    },
+    {
+      "idx": 53,
+      "version": "7",
+      "when": 1772968787996,
+      "tag": "20260308111947_freezing_speed_demon",
+      "breakpoints": true
+    },
+    {
+      "idx": 54,
+      "version": "7",
+      "when": 1772971038627,
+      "tag": "20260308115718_ambiguous_black_tom",
+      "breakpoints": true
+    },
+    {
+      "idx": 55,
+      "version": "7",
+      "when": 1773074519519,
+      "tag": "20260309164159_nifty_longshot",
+      "breakpoints": true
+    },
+    {
+      "idx": 56,
+      "version": "7",
+      "when": 1773080940402,
+      "tag": "20260309182900_giant_logan",
+      "breakpoints": true
+    },
+    {
+      "idx": 57,
+      "version": "7",
+      "when": 1773090433202,
+      "tag": "20260309210713_panoramic_warhawk",
+      "breakpoints": true
+    },
+    {
+      "idx": 58,
+      "version": "7",
+      "when": 1773141706059,
+      "tag": "20260310112146_tearful_alex_wilder",
+      "breakpoints": true
+    },
+    {
+      "idx": 59,
+      "version": "7",
+      "when": 1773326228683,
+      "tag": "20260312143708_woozy_legion",
+      "breakpoints": true
+    },
+    {
+      "idx": 60,
+      "version": "7",
+      "when": 1773328855908,
+      "tag": "20260312152055_dry_bishop",
+      "breakpoints": true
+    },
+    {
+      "idx": 61,
+      "version": "7",
+      "when": 1773331200000,
+      "tag": "20260312160000_messenger_emails_unify",
+      "breakpoints": true
+    },
+    {
+      "idx": 62,
+      "version": "7",
+      "when": 1773424747312,
+      "tag": "20260313175907_legal_blacklash",
+      "breakpoints": true
+    },
+    {
+      "idx": 63,
+      "version": "7",
+      "when": 1773430471707,
+      "tag": "20260313193431_graceful_charles_xavier",
+      "breakpoints": true
+    },
+    {
+      "idx": 64,
+      "version": "7",
+      "when": 1773432585650,
+      "tag": "20260313200945_fearless_blink",
+      "breakpoints": true
+    },
+    {
+      "idx": 65,
+      "version": "7",
+      "when": 1773529273416,
+      "tag": "20260314230113_typical_wind_dancer",
+      "breakpoints": true
+    },
+    {
+      "idx": 66,
+      "version": "7",
+      "when": 1773599965254,
+      "tag": "20260315183925_slippery_freak",
+      "breakpoints": true
+    },
+    {
+      "idx": 67,
+      "version": "7",
+      "when": 1773603621360,
+      "tag": "20260315194021_crazy_cammi",
+      "breakpoints": true
+    },
+    {
+      "idx": 68,
+      "version": "7",
+      "when": 1773687651083,
+      "tag": "20260316190051_polite_gressill",
+      "breakpoints": true
+    },
+    {
+      "idx": 69,
+      "version": "7",
+      "when": 1773690553555,
+      "tag": "20260316194913_flaky_vivisector",
+      "breakpoints": true
+    },
+    {
+      "idx": 70,
+      "version": "7",
+      "when": 1773705072119,
+      "tag": "20260316235112_tired_selene",
+      "breakpoints": true
+    },
+    {
+      "idx": 71,
+      "version": "7",
+      "when": 1773880171411,
+      "tag": "20260319002931_add_streaming_state",
+      "breakpoints": true
+    },
+    {
+      "idx": 72,
+      "version": "7",
+      "when": 1773922615973,
+      "tag": "20260319121655_chunky_raider",
+      "breakpoints": true
+    },
+    {
+      "idx": 73,
+      "version": "7",
+      "when": 1773965868248,
+      "tag": "20260320001748_old_wendigo",
+      "breakpoints": true
+    },
+    {
+      "idx": 74,
+      "version": "7",
+      "when": 1774138830239,
+      "tag": "20260322002030_polite_enchantress",
+      "breakpoints": true
+    },
+    {
+      "idx": 75,
+      "version": "7",
+      "when": 1774186988801,
+      "tag": "20260322134308_wooden_rattler",
+      "breakpoints": true
+    },
+    {
+      "idx": 76,
+      "version": "7",
+      "when": 1774189882882,
+      "tag": "20260322143122_marvelous_mad_thinker",
+      "breakpoints": true
+    },
+    {
+      "idx": 77,
+      "version": "7",
+      "when": 1774206820702,
+      "tag": "20260322191340_nostalgic_vapor",
+      "breakpoints": true
+    },
+    {
+      "idx": 78,
+      "version": "7",
+      "when": 1774211795413,
+      "tag": "20260322203635_absurd_valkyrie",
+      "breakpoints": true
+    },
+    {
+      "idx": 79,
+      "version": "7",
+      "when": 1774220662528,
+      "tag": "20260322230422_thick_chronomancer",
+      "breakpoints": true
+    },
+    {
+      "idx": 80,
+      "version": "7",
+      "when": 1774355576737,
+      "tag": "20260324123256_aberrant_proudstar",
+      "breakpoints": true
+    },
+    {
+      "idx": 81,
+      "version": "7",
+      "when": 1774552145232,
+      "tag": "20260326190905_lethal_shotgun",
+      "breakpoints": true
+    },
+    {
+      "idx": 82,
+      "version": "7",
+      "when": 1774644204347,
+      "tag": "20260327204324_shocking_manta",
+      "breakpoints": true
+    },
+    {
+      "idx": 83,
+      "version": "7",
+      "when": 1774867115304,
+      "tag": "20260330103835_familiar_shinko_yamashiro",
+      "breakpoints": true
+    },
+    {
+      "idx": 84,
+      "version": "7",
+      "when": 1774965816450,
+      "tag": "20260331140336_glorious_dormammu",
+      "breakpoints": true
+    },
+    {
+      "idx": 85,
+      "version": "7",
+      "when": 1775216997251,
+      "tag": "20260403114957_needy_supernaut",
+      "breakpoints": true
+    },
+    {
+      "idx": 86,
+      "version": "7",
+      "when": 1775308035338,
+      "tag": "20260404130715_solid_mystique",
+      "breakpoints": true
+    }
+  ]
+}

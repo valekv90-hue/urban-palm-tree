@@ -1,0 +1,214 @@
+/**
+ * CLI Result Formatter
+ * Static class for formatting CLI execution results and rendering responses
+ */
+
+import { parseError } from "next-vibe/shared/utils";
+import React, { createElement } from "react";
+
+import type { JwtPayloadType } from "@/app/api/[locale]/user/auth/types";
+import type { CountryLanguage } from "@/i18n/core/config";
+
+import { InkEndpointRenderer } from "@/app/api/[locale]/system/unified-interface/unified-ui/renderers/cli/CliEndpointRenderer";
+import type { RouteExecutionResult } from "../../../../cli/runtime/route-executor";
+import type { EndpointLogger } from "../../../../shared/logger/endpoint";
+import type { CreateApiEndpointAny } from "../../../../shared/types/endpoint-base";
+import { Platform } from "../../../../shared/types/platform";
+import type { WidgetData } from "../../../../shared/widgets/widget-data";
+import { CliErrorFormatter } from "./error-formatter";
+import { renderToString as fastRenderToString } from "./fast-ink-renderer/renderer";
+
+/**
+ * Pre-warm React.lazy widgets so their promises resolve before sync rendering.
+ * The fast reconciler renders synchronously - lazy components that haven't
+ * resolved yet will suspend and produce no output.
+ */
+interface ReactLazyRef {
+  _payload: {
+    _status: number;
+    _result:
+      | (() => Promise<{ default: React.ComponentType }>)
+      | { default: React.ComponentType };
+  };
+}
+
+async function prewarmLazy(render: ReactLazyRef): Promise<void> {
+  // React.lazy stores { _status, _result } on _payload where:
+  //   _status: -1 = uninitialized, 0 = pending, 1 = fulfilled, 2 = rejected
+  const payload = Reflect.get(render, "_payload") as {
+    _status: number;
+    _result:
+      | (() => Promise<{ default: React.ComponentType }>)
+      | { default: React.ComponentType };
+  };
+  if (payload._status === -1) {
+    const factory = payload._result as () => Promise<{
+      default: React.ComponentType;
+    }>;
+    const result = await factory();
+    payload._status = 1;
+    payload._result = result;
+  }
+}
+
+async function prewarmLazyWidgets(
+  endpoint: CreateApiEndpointAny,
+): Promise<void> {
+  const fields = endpoint.fields;
+  if (!fields || typeof fields !== "object") {
+    return;
+  }
+
+  // fields.render is the lazy component directly (customWidgetObject puts render at top level)
+  const render = Reflect.get(fields, "render");
+  if (
+    render &&
+    typeof render === "object" &&
+    "_payload" in render &&
+    "_init" in render
+  ) {
+    await prewarmLazy(render as ReactLazyRef);
+  }
+}
+
+/**
+ * Static class for formatting CLI execution results and rendering responses
+ */
+export class CliResultFormatter {
+  /**
+   * Format execution result for display
+   */
+  static async formatResult(
+    result: RouteExecutionResult,
+    outputFormat: "json" | "pretty",
+    locale: CountryLanguage,
+    verbose: boolean,
+    logger: EndpointLogger,
+    endpoint: CreateApiEndpointAny | null,
+    user: JwtPayloadType,
+  ): Promise<{ output: string; renderMs: number }> {
+    if (!result.success) {
+      return {
+        output: CliErrorFormatter.formatErrorResult(
+          result,
+          locale,
+          verbose,
+          endpoint,
+        ),
+        renderMs: 0,
+      };
+    }
+
+    const renderStart = performance.now();
+    let output = "";
+
+    // Only show metadata in verbose mode
+    if (verbose) {
+      // eslint-disable-next-line i18next/no-literal-string
+      output += "✅ Success\n";
+
+      // Add execution metadata if available
+      if (result.metadata?.route) {
+        // eslint-disable-next-line i18next/no-literal-string
+        output += `🛣️  Route: ${result.metadata.method} ${result.metadata.route}\n`;
+      }
+      output += "\n";
+    }
+
+    // Format data based on output format
+    if (result.data) {
+      output += "\n";
+
+      switch (outputFormat) {
+        case "json":
+          // eslint-disable-next-line i18next/no-literal-string
+          output += "📊 Result (JSON):\n";
+          output += JSON.stringify(result.data, null, 2);
+          break;
+        case "pretty":
+        default:
+          // Render with Ink if endpoint available, else JSON fallback
+          if (endpoint) {
+            output += await CliResultFormatter.renderWithEndpoint(
+              result.data,
+              endpoint,
+              locale,
+              logger,
+              user,
+            );
+          } else {
+            // Fallback to JSON without endpoint definition
+            if (typeof result.data === "object") {
+              output += JSON.stringify(result.data, null, 2);
+            } else {
+              output += String(result.data);
+            }
+          }
+          break;
+      }
+    }
+
+    return { output, renderMs: Math.round(performance.now() - renderStart) };
+  }
+
+  /**
+   * Render data using endpoint definition
+   * Uses fast renderer with hook support
+   */
+  private static async renderWithEndpoint(
+    data: WidgetData,
+    endpoint: CreateApiEndpointAny,
+    locale: CountryLanguage,
+    logger: EndpointLogger,
+    user: JwtPayloadType,
+  ): Promise<string> {
+    try {
+      const perfStart = performance.now();
+
+      // Pre-warm any lazy CLI widgets so they're resolved before sync rendering
+      await prewarmLazyWidgets(endpoint);
+
+      // Create component
+      const createStart = performance.now();
+      const component = createElement(InkEndpointRenderer, {
+        endpoint,
+        locale,
+        data,
+        logger,
+        user,
+        response: { success: true, data },
+        responseOnly: true,
+        platform: Platform.CLI,
+      });
+      const componentTime = performance.now() - createStart;
+
+      // Use fast renderer (supports hooks via renderToStaticMarkup internally for function components)
+      const renderStart = performance.now();
+      const output = fastRenderToString(component, logger);
+      const renderTime = performance.now() - renderStart;
+
+      const totalTime = performance.now() - perfStart;
+
+      logger.debug(
+        `[Fast Renderer] createElement: ${componentTime.toFixed(2)}ms, ` +
+          `render: ${renderTime.toFixed(2)}ms, ` +
+          `total: ${totalTime.toFixed(2)}ms, ` +
+          `output: ${output.length} chars`,
+      );
+
+      // Fall back to JSON if renderer produced empty output (reconciler failure)
+      if (!output) {
+        logger.error("[Fast Renderer] Empty output, falling back to JSON");
+        return JSON.stringify(data, null, 2);
+      }
+
+      return output;
+    } catch (error) {
+      // Fallback to JSON if rendering fails
+      logger.warn("Fast rendering failed, falling back to JSON:", {
+        error: parseError(error),
+      });
+      return JSON.stringify(data, null, 2);
+    }
+  }
+}
