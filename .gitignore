@@ -1,0 +1,30 @@
+**/node_modules
+dist
+.dist
+.next
+.env
+.env.staging
+
+# Generated files
+postgres_data
+lint.config.js
+lint.config.js.map
+lint.config.d.ts
+lint.config.d.ts.map
+
+# TypeScript compilation artifacts (when accidentally generated)
+src/app/api/[locale]/system/check/oxlint/types.js
+src/app/api/[locale]/system/check/oxlint/types.js.map
+src/app/api/[locale]/system/check/oxlint/types.d.ts
+src/app/api/[locale]/system/check/oxlint/types.d.ts.map
+
+# system temporary files
+.tmp
+code-server
+.vibe-guard-instance/
+.vibe-debug/
+.build-cache.json
+
+# react native
+.expo
+.vibe.session

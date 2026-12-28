@@ -1,0 +1,1254 @@
+/**
+ * Subscription Repository
+ * Business logic for subscription operations - provider-agnostic
+ */
+
+import "server-only";
+
+import { desc, eq } from "drizzle-orm";
+import type { ResponseType } from "next-vibe/shared/types/response.schema";
+import {
+  ErrorResponseTypes,
+  fail,
+  success,
+} from "next-vibe/shared/types/response.schema";
+import { parseError } from "next-vibe/shared/utils";
+import type Stripe from "stripe";
+
+import { db } from "@/app/api/[locale]/system/db";
+import type { EndpointLogger } from "@/app/api/[locale]/system/unified-interface/shared/logger/endpoint";
+import type { CountryLanguage } from "@/i18n/core/config";
+import { simpleT } from "@/i18n/core/shared";
+
+import { SubscriptionCheckoutRepositoryImpl } from "../payment/checkout/repository";
+import { PaymentProvider, type PaymentProviderValue } from "../payment/enum";
+import { getPaymentProvider } from "../payment/providers";
+import { stripe as getStripe } from "../payment/providers/stripe/repository";
+import type { WebhookData } from "../payment/providers/types";
+import type { JwtPrivatePayloadType } from "../user/auth/types";
+import type {
+  SubscriptionCancelDeleteRequestOutput,
+  SubscriptionCancelDeleteResponseOutput,
+} from "./cancel/definition";
+import type {
+  SubscriptionCreatePostRequestOutput,
+  SubscriptionCreatePostResponseOutput,
+} from "./create/definition";
+import type { NewSubscription } from "./db";
+import { subscriptions } from "./db";
+import type { SubscriptionGetResponseOutput } from "./definition";
+import type {
+  BillingIntervalDB,
+  SubscriptionPlanDB,
+  SubscriptionStatusValue,
+} from "./enum";
+import { SubscriptionPlan, SubscriptionStatus } from "./enum";
+import type {
+  SubscriptionUpdatePutRequestOutput,
+  SubscriptionUpdatePutResponseOutput,
+} from "./update/definition";
+
+/**
+ * Calculate current period dates from Stripe subscription
+ * Stripe API 2025-12-15.clover removed current_period_start/end from response
+ */
+function calculateSubscriptionPeriod(subscription: Stripe.Subscription): {
+  currentPeriodStart: number;
+  currentPeriodEnd: number;
+} {
+  // Prefer actual period dates from subscription item (most accurate)
+  const item = subscription.items.data[0];
+  if (item?.current_period_start && item?.current_period_end) {
+    return {
+      currentPeriodStart: item.current_period_start,
+      currentPeriodEnd: item.current_period_end,
+    };
+  }
+
+  // Fallback: Calculate from subscription start date and billing interval
+  const currentPeriodStart = subscription.start_date || subscription.created;
+  const billingInterval = item?.plan.interval || "month";
+  const intervalCount = item?.plan.interval_count || 1;
+
+  const periodStartDate = new Date(currentPeriodStart * 1000);
+  let periodEndDate: Date;
+
+  if (billingInterval === "month") {
+    periodEndDate = new Date(periodStartDate);
+    periodEndDate.setMonth(periodEndDate.getMonth() + intervalCount);
+  } else if (billingInterval === "year") {
+    periodEndDate = new Date(periodStartDate);
+    periodEndDate.setFullYear(periodEndDate.getFullYear() + intervalCount);
+  } else if (billingInterval === "week") {
+    periodEndDate = new Date(periodStartDate);
+    periodEndDate.setDate(periodEndDate.getDate() + 7 * intervalCount);
+  } else if (billingInterval === "day") {
+    periodEndDate = new Date(periodStartDate);
+    periodEndDate.setDate(periodEndDate.getDate() + intervalCount);
+  } else {
+    periodEndDate = new Date(periodStartDate);
+    periodEndDate.setMonth(periodEndDate.getMonth() + 1);
+  }
+
+  return {
+    currentPeriodStart,
+    currentPeriodEnd: Math.floor(periodEndDate.getTime() / 1000),
+  };
+}
+
+/**
+ * Subscription Repository - Static class pattern
+ */
+export class SubscriptionRepository {
+  static async getSubscription(
+    userId: string,
+    logger: EndpointLogger,
+    // oxlint-disable-next-line no-unused-vars - locale is unused on server, but required on native
+    locale: CountryLanguage,
+  ): Promise<ResponseType<SubscriptionGetResponseOutput>> {
+    try {
+      const results = await db
+        .select()
+        .from(subscriptions)
+        .where(eq(subscriptions.userId, userId))
+        .orderBy(desc(subscriptions.createdAt))
+        .limit(1);
+
+      if (results.length === 0) {
+        return fail({
+          message: "app.api.subscription.errors.not_found",
+          errorType: ErrorResponseTypes.NOT_FOUND,
+        });
+      }
+
+      let subscription = results[0];
+
+      // AUTOMATIC SYNC: Verify subscription with Stripe if it has a provider ID
+      // This handles cases where webhooks were missed or subscription changed in Stripe
+      if (subscription.providerSubscriptionId) {
+        const needsSync =
+          subscription.status === SubscriptionStatus.ACTIVE ||
+          (subscription.currentPeriodEnd &&
+            new Date(subscription.currentPeriodEnd) < new Date());
+
+        if (needsSync) {
+          try {
+            const stripeResponse = await getStripe.subscriptions.retrieve(
+              subscription.providerSubscriptionId,
+            );
+
+            const { currentPeriodStart, currentPeriodEnd } =
+              calculateSubscriptionPeriod(stripeResponse);
+
+            // Map Stripe status to our status
+            let newStatus: typeof SubscriptionStatusValue;
+            switch (stripeResponse.status) {
+              case "active":
+                newStatus = SubscriptionStatus.ACTIVE;
+                break;
+              case "canceled":
+                newStatus = SubscriptionStatus.CANCELED;
+                break;
+              case "past_due":
+              case "unpaid":
+                newStatus = SubscriptionStatus.PAST_DUE;
+                break;
+              default:
+                newStatus = subscription.status;
+                break;
+            }
+
+            // Update if status or period changed
+            const periodChanged =
+              subscription.currentPeriodEnd &&
+              currentPeriodEnd * 1000 !==
+                subscription.currentPeriodEnd.getTime();
+
+            // Check if period advanced forward (renewal happened)
+            const periodAdvanced =
+              periodChanged &&
+              subscription.currentPeriodEnd &&
+              currentPeriodEnd * 1000 > subscription.currentPeriodEnd.getTime();
+
+            if (newStatus !== subscription.status || periodChanged) {
+              logger.info("Auto-syncing subscription from Stripe", {
+                userId,
+                oldStatus: subscription.status,
+                newStatus,
+                periodChanged,
+                periodAdvanced,
+                oldPeriodEnd: subscription.currentPeriodEnd,
+                newPeriodEnd: new Date(currentPeriodEnd * 1000),
+              });
+
+              const [updated] = await db
+                .update(subscriptions)
+                .set({
+                  status: newStatus,
+                  currentPeriodStart: new Date(currentPeriodStart * 1000),
+                  currentPeriodEnd: new Date(currentPeriodEnd * 1000),
+                  cancelAtPeriodEnd: stripeResponse.cancel_at_period_end,
+                  cancelAt: stripeResponse.cancel_at
+                    ? new Date(stripeResponse.cancel_at * 1000)
+                    : null,
+                  // Clear grace period fields on successful renewal
+                  paymentFailedAt: null,
+                  gracePeriodEndsAt: null,
+                  updatedAt: new Date(),
+                })
+                .where(eq(subscriptions.id, subscription.id))
+                .returning();
+
+              if (updated) {
+                subscription = updated;
+              }
+
+              // Grant renewal credits if period advanced (missed webhook recovery)
+              if (periodAdvanced && newStatus === SubscriptionStatus.ACTIVE) {
+                try {
+                  const { CreditRepository } =
+                    await import("../credits/repository");
+                  const { productsRepository, ProductIds } =
+                    await import("../products/repository-client");
+
+                  const productId =
+                    subscription.planId === SubscriptionPlan.SUBSCRIPTION
+                      ? ProductIds.SUBSCRIPTION
+                      : null;
+
+                  if (productId) {
+                    const product = productsRepository.getProduct(
+                      productId,
+                      locale,
+                    );
+                    const expiresAt = new Date(currentPeriodEnd * 1000);
+
+                    // Use period start timestamp as sessionId for idempotency
+                    // This prevents duplicate credits if auto-sync runs multiple times
+                    const sessionId = `auto-sync-${currentPeriodStart}`;
+
+                    logger.info(
+                      "Auto-granting renewal credits (missed webhook)",
+                      {
+                        userId,
+                        credits: product.credits,
+                        expiresAt: expiresAt.toISOString(),
+                        sessionId,
+                      },
+                    );
+
+                    await CreditRepository.addUserCredits(
+                      userId,
+                      product.credits,
+                      "subscription",
+                      logger,
+                      expiresAt,
+                      sessionId,
+                    );
+
+                    logger.info("Successfully auto-granted renewal credits", {
+                      userId,
+                      credits: product.credits,
+                      sessionId,
+                    });
+                  }
+                } catch (creditError) {
+                  logger.error("Failed to auto-grant renewal credits", {
+                    error: parseError(creditError),
+                    userId,
+                  });
+                  // Don't fail the whole sync if credit granting fails
+                }
+              }
+            }
+          } catch (error) {
+            const stripeError = error as { code?: string };
+            // If subscription not found in Stripe, mark as canceled
+            if (stripeError.code === "resource_missing") {
+              logger.warn(
+                "Subscription not found in Stripe - marking as canceled",
+                {
+                  userId,
+                  subscriptionId: subscription.providerSubscriptionId,
+                },
+              );
+
+              const [updated] = await db
+                .update(subscriptions)
+                .set({
+                  status: SubscriptionStatus.CANCELED,
+                  canceledAt: new Date(),
+                  endedAt: subscription.currentPeriodEnd || new Date(),
+                  providerSubscriptionId: null, // Clear invalid subscription ID
+                  updatedAt: new Date(),
+                })
+                .where(eq(subscriptions.id, subscription.id))
+                .returning();
+
+              if (updated) {
+                subscription = updated;
+              }
+            } else {
+              // Log error but don't fail - return cached subscription
+              logger.error("Failed to verify subscription with Stripe", {
+                error: parseError(error),
+                userId,
+              });
+            }
+          }
+        }
+      }
+
+      return success({
+        id: subscription.id,
+        plan: subscription.planId,
+        billingInterval: subscription.billingInterval,
+        status: subscription.status,
+        currentPeriodStart:
+          subscription.currentPeriodStart?.toISOString() ||
+          new Date().toISOString(),
+        currentPeriodEnd:
+          subscription.currentPeriodEnd?.toISOString() ||
+          new Date().toISOString(),
+        cancelAtPeriodEnd: subscription.cancelAtPeriodEnd,
+        cancelAt: subscription.cancelAt?.toISOString(),
+        canceledAt: subscription.canceledAt?.toISOString(),
+        endedAt: subscription.endedAt?.toISOString(),
+        provider: subscription.provider,
+        providerSubscriptionId:
+          subscription.providerSubscriptionId || undefined,
+        createdAt: subscription.createdAt.toISOString(),
+        updatedAt: subscription.updatedAt.toISOString(),
+      });
+    } catch (error) {
+      logger.error("Error getting subscription:", parseError(error));
+      return fail({
+        message: "app.api.subscription.errors.database_error",
+        errorType: ErrorResponseTypes.DATABASE_ERROR,
+        messageParams: { error: parseError(error).message },
+      });
+    }
+  }
+
+  static async createSubscription(
+    data: SubscriptionCreatePostRequestOutput,
+    user: JwtPrivatePayloadType,
+    locale: CountryLanguage,
+    logger: EndpointLogger,
+  ): Promise<ResponseType<SubscriptionCreatePostResponseOutput>> {
+    logger.debug("Proxying subscription creation to checkout flow", {
+      userId: user.id,
+      plan: data.plan,
+      billingInterval: data.billingInterval,
+      provider: data.provider,
+    });
+
+    // Create checkout session via checkout repository
+    const checkoutRepo = new SubscriptionCheckoutRepositoryImpl();
+    return await checkoutRepo.createCheckoutSession(
+      {
+        planId: data.plan,
+        billingInterval: data.billingInterval,
+        provider: data.provider,
+      },
+      user,
+      locale,
+      logger,
+    );
+  }
+
+  static async updateSubscription(
+    data: SubscriptionUpdatePutRequestOutput,
+    userId: string,
+    locale: CountryLanguage,
+    logger: EndpointLogger,
+  ): Promise<ResponseType<SubscriptionUpdatePutResponseOutput>> {
+    const { t } = simpleT(locale);
+    try {
+      const currentSubscription = await db
+        .select()
+        .from(subscriptions)
+        .where(eq(subscriptions.userId, userId))
+        .limit(1);
+
+      if (!currentSubscription[0]) {
+        return fail({
+          message: "app.api.subscription.errors.not_found",
+          errorType: ErrorResponseTypes.NOT_FOUND,
+          messageParams: {
+            error: t("app.api.subscription.errors.not_found_description"),
+          },
+        });
+      }
+
+      const updateData: Partial<NewSubscription> = {
+        updatedAt: new Date(),
+      };
+
+      if (data.plan) {
+        updateData.planId = data.plan;
+      }
+      if (data.billingInterval) {
+        updateData.billingInterval = data.billingInterval;
+      }
+
+      const results = await db
+        .update(subscriptions)
+        .set(updateData)
+        .where(eq(subscriptions.userId, userId))
+        .returning();
+
+      if (results.length === 0) {
+        return fail({
+          message: "app.api.subscription.errors.not_found",
+          errorType: ErrorResponseTypes.NOT_FOUND,
+          messageParams: {
+            error: t("app.api.subscription.errors.not_found_description"),
+          },
+        });
+      }
+
+      const updatedSubscription = results[0];
+      return success({
+        id: updatedSubscription.id,
+        plan: updatedSubscription.planId,
+        billingInterval: updatedSubscription.billingInterval,
+        status: updatedSubscription.status,
+        currentPeriodStart:
+          updatedSubscription.currentPeriodStart?.toISOString() ||
+          new Date().toISOString(),
+        currentPeriodEnd:
+          updatedSubscription.currentPeriodEnd?.toISOString() ||
+          new Date().toISOString(),
+        cancelAtPeriodEnd: updatedSubscription.cancelAtPeriodEnd,
+        createdAt: updatedSubscription.createdAt.toISOString(),
+        updatedAt: updatedSubscription.updatedAt.toISOString(),
+        message: "app.api.subscription.update.success",
+      });
+    } catch (error) {
+      logger.error("Error updating subscription:", parseError(error));
+      return fail({
+        message: "app.api.subscription.errors.database_error",
+        errorType: ErrorResponseTypes.DATABASE_ERROR,
+        messageParams: { error: parseError(error).message },
+      });
+    }
+  }
+
+  static async cancelSubscription(
+    data: SubscriptionCancelDeleteRequestOutput,
+    userId: string,
+    logger: EndpointLogger,
+    locale: CountryLanguage,
+  ): Promise<ResponseType<SubscriptionCancelDeleteResponseOutput>> {
+    try {
+      const { t } = simpleT(locale);
+
+      const currentSubscription = await db
+        .select()
+        .from(subscriptions)
+        .where(eq(subscriptions.userId, userId))
+        .limit(1);
+
+      if (!currentSubscription[0]) {
+        return fail({
+          message: "app.api.subscription.errors.not_found",
+          errorType: ErrorResponseTypes.NOT_FOUND,
+        });
+      }
+
+      const subscription = currentSubscription[0];
+
+      // If has provider subscription ID, cancel with provider
+      if (subscription.providerSubscriptionId) {
+        const provider = getPaymentProvider(subscription.provider || "stripe");
+        const cancelResult = await provider.cancelSubscription(
+          subscription.providerSubscriptionId,
+          logger,
+        );
+
+        if (!cancelResult.success) {
+          return cancelResult;
+        }
+      }
+
+      // Update local database
+      const updateData: Partial<NewSubscription> = {
+        cancelAtPeriodEnd: data.cancelAtPeriodEnd,
+        updatedAt: new Date(),
+      };
+
+      if (data.cancelAtPeriodEnd) {
+        updateData.canceledAt = new Date();
+      } else {
+        updateData.status = SubscriptionStatus.CANCELED;
+        updateData.canceledAt = new Date();
+        updateData.endedAt = new Date();
+      }
+
+      const results = await db
+        .update(subscriptions)
+        .set(updateData)
+        .where(eq(subscriptions.userId, userId))
+        .returning();
+
+      if (results.length === 0) {
+        return fail({
+          message: "app.api.subscription.errors.not_found",
+          errorType: ErrorResponseTypes.NOT_FOUND,
+        });
+      }
+
+      return success({
+        success: true,
+        message: t("app.api.subscription.cancel.success"),
+      });
+    } catch (error) {
+      logger.error("Error canceling subscription:", parseError(error));
+      return fail({
+        message: "app.api.subscription.errors.cancel_failed",
+        errorType: ErrorResponseTypes.DATABASE_ERROR,
+        messageParams: { error: parseError(error).message },
+      });
+    }
+  }
+
+  /**
+   * Handle subscription checkout webhook from payment provider
+   * Called by payment repository when checkout.session.completed webhook received
+   */
+  static async handleSubscriptionCheckout(
+    session: WebhookData,
+    logger: EndpointLogger,
+  ): Promise<void> {
+    try {
+      const userId = session.metadata?.userId;
+      const planId = session.metadata?.planId;
+      const billingInterval = session.metadata?.billingInterval;
+      const providerSubscriptionId = session.subscription;
+
+      if (!userId || !planId || !billingInterval) {
+        logger.error("Missing required metadata in checkout session", {
+          sessionId: session.id,
+          userId,
+          planId,
+          billingInterval,
+        });
+        return;
+      }
+
+      if (!providerSubscriptionId) {
+        logger.error("Missing provider subscription ID", {
+          sessionId: session.id,
+        });
+        return;
+      }
+
+      const providerEnum =
+        (session.metadata?.provider as typeof PaymentProviderValue) ||
+        PaymentProvider.STRIPE;
+      const providerKey =
+        providerEnum === PaymentProvider.NOWPAYMENTS ? "nowpayments" : "stripe";
+      const provider = getPaymentProvider(providerKey);
+      const subscriptionResult = await provider.retrieveSubscription(
+        providerSubscriptionId,
+        logger,
+      );
+
+      if (!subscriptionResult.success) {
+        logger.error("Failed to retrieve subscription from provider", {
+          providerSubscriptionId,
+          error: subscriptionResult.message,
+        });
+        return;
+      }
+
+      await db
+        .insert(subscriptions)
+        .values({
+          userId: userId as string,
+          planId: planId as (typeof SubscriptionPlanDB)[number],
+          billingInterval:
+            billingInterval as (typeof BillingIntervalDB)[number],
+          status: SubscriptionStatus.ACTIVE,
+          provider: providerEnum,
+          providerSubscriptionId,
+          currentPeriodStart: subscriptionResult.data.currentPeriodStart
+            ? new Date(subscriptionResult.data.currentPeriodStart)
+            : new Date(),
+          currentPeriodEnd: subscriptionResult.data.currentPeriodEnd
+            ? new Date(subscriptionResult.data.currentPeriodEnd)
+            : null,
+        })
+        .onConflictDoUpdate({
+          target: subscriptions.userId,
+          set: {
+            status: SubscriptionStatus.ACTIVE,
+            providerSubscriptionId,
+            currentPeriodStart: subscriptionResult.data.currentPeriodStart
+              ? new Date(subscriptionResult.data.currentPeriodStart)
+              : new Date(),
+            currentPeriodEnd: subscriptionResult.data.currentPeriodEnd
+              ? new Date(subscriptionResult.data.currentPeriodEnd)
+              : null,
+            updatedAt: new Date(),
+          },
+        });
+
+      // Add subscription credits with expiration date
+      const { CreditRepository } = await import("../credits/repository");
+      const { productsRepository, ProductIds } =
+        await import("../products/repository-client");
+
+      // Map subscription plan to product ID
+      const productId =
+        planId === SubscriptionPlan.SUBSCRIPTION
+          ? ProductIds.SUBSCRIPTION
+          : null;
+
+      if (productId) {
+        const product = productsRepository.getProduct(productId, "en-GLOBAL");
+        const expiresAt = subscriptionResult.data.currentPeriodEnd
+          ? new Date(subscriptionResult.data.currentPeriodEnd)
+          : null;
+
+        // IDEMPOTENCY CHECK: Verify credits haven't been added for this checkout session already
+        const { creditPacks } = await import("../credits/db");
+        const { sql } = await import("drizzle-orm");
+        const [existingPack] = await db
+          .select()
+          .from(creditPacks)
+          .where(sql`${creditPacks.metadata}->>'sessionId' = ${session.id}`)
+          .limit(1);
+
+        if (existingPack) {
+          logger.info("Subscription credits already processed for session", {
+            sessionId: session.id,
+            packId: existingPack.id,
+            userId,
+          });
+          return; // Idempotent - already processed
+        }
+
+        await CreditRepository.addUserCredits(
+          userId as string,
+          product.credits,
+          "subscription",
+          logger,
+          expiresAt ?? undefined,
+          session.id, // Pass sessionId for idempotency tracking
+        );
+        logger.debug("Added subscription credits", {
+          userId,
+          credits: product.credits,
+          expiresAt: expiresAt?.toISOString(),
+          sessionId: session.id,
+        });
+      }
+
+      logger.debug("Subscription checkout processed successfully", {
+        userId,
+        providerSubscriptionId,
+      });
+    } catch (error) {
+      logger.error("Failed to process subscription checkout", {
+        error: parseError(error),
+        sessionId: session.id,
+      });
+    }
+  }
+
+  /**
+   * Handle invoice payment succeeded webhook from payment provider
+   * Called by payment repository when invoice.payment_succeeded webhook received
+   */
+  static async handleInvoicePaymentSucceeded(
+    invoice: WebhookData,
+    subscriptionId: string,
+    logger: EndpointLogger,
+  ): Promise<void> {
+    try {
+      const invoiceData = invoice as Stripe.Invoice & {
+        billing_reason?: string;
+      };
+      const invoiceId = invoiceData.id;
+      const billingReason = invoiceData.billing_reason;
+
+      logger.info("Processing invoice payment", {
+        invoiceId,
+        subscriptionId,
+        billingReason,
+      });
+
+      const [subscription] = await db
+        .select()
+        .from(subscriptions)
+        .where(eq(subscriptions.providerSubscriptionId, subscriptionId))
+        .limit(1);
+
+      if (!subscription) {
+        logger.error("Subscription not found for invoice payment", {
+          subscriptionId,
+          invoiceId,
+        });
+        return;
+      }
+
+      logger.info("Found subscription for invoice", {
+        subscriptionId,
+        userId: subscription.userId,
+        currentStatus: subscription.status,
+      });
+
+      const providerName = subscription.provider || "stripe";
+      const provider = getPaymentProvider(providerName);
+      const subscriptionResult = await provider.retrieveSubscription(
+        subscriptionId,
+        logger,
+      );
+
+      if (!subscriptionResult.success) {
+        logger.error("Failed to retrieve subscription from provider", {
+          subscriptionId,
+          error: subscriptionResult.message,
+        });
+        return;
+      }
+
+      // Update subscription period and clear grace period if it was set
+      await db
+        .update(subscriptions)
+        .set({
+          currentPeriodStart: subscriptionResult.data.currentPeriodStart
+            ? new Date(subscriptionResult.data.currentPeriodStart)
+            : new Date(),
+          currentPeriodEnd: subscriptionResult.data.currentPeriodEnd
+            ? new Date(subscriptionResult.data.currentPeriodEnd)
+            : undefined,
+          status: SubscriptionStatus.ACTIVE,
+          paymentFailedAt: null, // Clear grace period fields
+          gracePeriodEndsAt: null,
+          updatedAt: new Date(),
+        })
+        .where(eq(subscriptions.providerSubscriptionId, subscriptionId));
+
+      // Add monthly credits for renewal (skip if this is the first payment - handled by checkout)
+      // Check if this is a renewal by looking at billing_reason
+      if (
+        billingReason === "subscription_cycle" ||
+        billingReason === "subscription_update"
+      ) {
+        logger.info("Billing reason indicates renewal - processing credits", {
+          billingReason,
+          invoiceId,
+        });
+
+        // This is a renewal - add monthly credits with expiration
+        const { CreditRepository } = await import("../credits/repository");
+        const { productsRepository, ProductIds } =
+          await import("../products/repository-client");
+
+        const productId =
+          subscription.planId === SubscriptionPlan.SUBSCRIPTION
+            ? ProductIds.SUBSCRIPTION
+            : null;
+
+        if (productId) {
+          const product = productsRepository.getProduct(productId, "en-GLOBAL");
+          const expiresAt = subscriptionResult.data.currentPeriodEnd
+            ? new Date(subscriptionResult.data.currentPeriodEnd)
+            : null;
+
+          // IDEMPOTENCY CHECK: Verify credits haven't been added for this invoice already
+          // Use invoice ID as sessionId for idempotency tracking
+          if (invoiceId) {
+            const { creditPacks } = await import("../credits/db");
+            const { sql } = await import("drizzle-orm");
+            const [existingPack] = await db
+              .select()
+              .from(creditPacks)
+              .where(sql`${creditPacks.metadata}->>'sessionId' = ${invoiceId}`)
+              .limit(1);
+
+            if (existingPack) {
+              logger.info("Renewal credits already processed for invoice", {
+                invoiceId,
+                packId: existingPack.id,
+                userId: subscription.userId,
+              });
+              return; // Idempotent - already processed
+            }
+          }
+
+          logger.info("Granting renewal credits", {
+            userId: subscription.userId,
+            credits: product.credits,
+            expiresAt: expiresAt?.toISOString(),
+            invoiceId,
+          });
+
+          await CreditRepository.addUserCredits(
+            subscription.userId,
+            product.credits,
+            "subscription",
+            logger,
+            expiresAt ?? undefined,
+            invoiceId, // Pass invoiceId as sessionId for idempotency tracking
+          );
+
+          logger.info("Successfully granted renewal credits", {
+            userId: subscription.userId,
+            credits: product.credits,
+            invoiceId,
+          });
+        } else {
+          logger.warn("No product ID found for subscription plan", {
+            planId: subscription.planId,
+            invoiceId,
+          });
+        }
+      } else {
+        logger.info("Skipping credit grant - not a renewal", {
+          billingReason,
+          invoiceId,
+        });
+      }
+
+      logger.info("Invoice payment processed successfully", {
+        subscriptionId,
+        billingReason,
+        invoiceId,
+      });
+    } catch (error) {
+      logger.error("Failed to process invoice payment", {
+        error: parseError(error),
+        subscriptionId,
+      });
+    }
+  }
+
+  /**
+   * Handle invoice payment failure
+   * Called when invoice.payment_failed webhook is received
+   * Sets grace period during which user keeps credits but subscription is in PAST_DUE
+   */
+  static async handleInvoicePaymentFailed(
+    invoice: WebhookData,
+    subscriptionId: string,
+    logger: EndpointLogger,
+  ): Promise<void> {
+    try {
+      const invoiceId = (invoice as { id?: string }).id;
+
+      logger.info("Processing invoice payment failure", {
+        invoiceId,
+        subscriptionId,
+      });
+
+      const [subscription] = await db
+        .select()
+        .from(subscriptions)
+        .where(eq(subscriptions.providerSubscriptionId, subscriptionId))
+        .limit(1);
+
+      if (!subscription) {
+        logger.error("Subscription not found for failed invoice payment", {
+          subscriptionId,
+          invoiceId,
+        });
+        return;
+      }
+
+      logger.info("Found subscription for failed payment", {
+        subscriptionId,
+        userId: subscription.userId,
+        currentStatus: subscription.status,
+      });
+
+      // Set grace period: 7 days from now
+      const GRACE_PERIOD_DAYS = 7;
+      const now = new Date();
+      const gracePeriodEndsAt = new Date(now);
+      gracePeriodEndsAt.setDate(
+        gracePeriodEndsAt.getDate() + GRACE_PERIOD_DAYS,
+      );
+
+      // Update subscription to PAST_DUE with grace period
+      await db
+        .update(subscriptions)
+        .set({
+          status: SubscriptionStatus.PAST_DUE,
+          paymentFailedAt: now,
+          gracePeriodEndsAt,
+          updatedAt: now,
+        })
+        .where(eq(subscriptions.providerSubscriptionId, subscriptionId));
+
+      logger.info("Set subscription to PAST_DUE with grace period", {
+        subscriptionId,
+        userId: subscription.userId,
+        gracePeriodEndsAt: gracePeriodEndsAt.toISOString(),
+        gracePeriodDays: GRACE_PERIOD_DAYS,
+      });
+
+      // IMPORTANT: User still has access during grace period
+      // Credits have already been granted for this period
+      // They will expire when the subscription period ends, not when grace period ends
+    } catch (error) {
+      logger.error("Failed to process invoice payment failure", {
+        error: parseError(error),
+        subscriptionId,
+      });
+    }
+  }
+
+  /**
+   * Handle subscription cancellation
+   * Called when customer.subscription.deleted webhook is received
+   */
+  static async handleSubscriptionCanceled(
+    subscriptionId: string,
+    logger: EndpointLogger,
+  ): Promise<void> {
+    try {
+      const [subscription] = await db
+        .select()
+        .from(subscriptions)
+        .where(eq(subscriptions.providerSubscriptionId, subscriptionId))
+        .limit(1);
+
+      if (!subscription) {
+        logger.error("Subscription not found for cancellation", {
+          subscriptionId,
+        });
+        return;
+      }
+
+      // Mark subscription as canceled
+      await db
+        .update(subscriptions)
+        .set({
+          status: SubscriptionStatus.CANCELED,
+          updatedAt: new Date(),
+        })
+        .where(eq(subscriptions.providerSubscriptionId, subscriptionId));
+
+      logger.debug("Subscription canceled successfully", {
+        subscriptionId,
+        userId: subscription.userId,
+      });
+    } catch (error) {
+      logger.error("Failed to process subscription cancellation", {
+        error: parseError(error),
+        subscriptionId,
+      });
+    }
+  }
+
+  /**
+   * Handle subscription update
+   * Called when customer.subscription.updated webhook is received
+   */
+  static async handleSubscriptionUpdated(
+    stripeSubscription: Stripe.Subscription,
+    logger: EndpointLogger,
+  ): Promise<void> {
+    try {
+      const [subscription] = await db
+        .select()
+        .from(subscriptions)
+        .where(eq(subscriptions.providerSubscriptionId, stripeSubscription.id))
+        .limit(1);
+
+      if (!subscription) {
+        logger.error("Subscription not found for update", {
+          subscriptionId: stripeSubscription.id,
+        });
+        return;
+      }
+
+      // Fetch full subscription from Stripe to get all fields (webhook events may not include all fields)
+      const fullSubscription = await getStripe.subscriptions.retrieve(
+        stripeSubscription.id,
+      );
+
+      // Map Stripe status to our status
+      let status: typeof SubscriptionStatusValue;
+      switch (fullSubscription.status) {
+        case "active":
+          status = SubscriptionStatus.ACTIVE;
+          break;
+        case "canceled":
+          status = SubscriptionStatus.CANCELED;
+          break;
+        case "past_due":
+        case "unpaid":
+          status = SubscriptionStatus.PAST_DUE;
+          break;
+        case "incomplete":
+        case "incomplete_expired":
+        case "trialing":
+        case "paused":
+        default:
+          status = SubscriptionStatus.ACTIVE; // Default to active for unknown states
+          break;
+      }
+
+      // Check if period changed (renewal detected)
+      const { currentPeriodStart, currentPeriodEnd } =
+        calculateSubscriptionPeriod(fullSubscription);
+
+      const oldPeriodEnd = subscription.currentPeriodEnd;
+      const newPeriodEnd = new Date(currentPeriodEnd * 1000);
+      const periodRenewed =
+        oldPeriodEnd && newPeriodEnd.getTime() > oldPeriodEnd.getTime();
+
+      // Update subscription with proper period information
+      await db
+        .update(subscriptions)
+        .set({
+          status,
+          currentPeriodStart: new Date(currentPeriodStart * 1000),
+          currentPeriodEnd: newPeriodEnd,
+          cancelAtPeriodEnd: fullSubscription.cancel_at_period_end,
+          cancelAt: fullSubscription.cancel_at
+            ? new Date(fullSubscription.cancel_at * 1000)
+            : null,
+          updatedAt: new Date(),
+        })
+        .where(eq(subscriptions.providerSubscriptionId, fullSubscription.id));
+
+      // If period renewed, grant new monthly credits
+      if (periodRenewed && status === SubscriptionStatus.ACTIVE) {
+        logger.info("Subscription period renewed - granting credits", {
+          userId: subscription.userId,
+          oldPeriodEnd: oldPeriodEnd.toISOString(),
+          newPeriodEnd: newPeriodEnd.toISOString(),
+        });
+
+        const { CreditRepository } = await import("../credits/repository");
+        const { productsRepository, ProductIds } =
+          await import("../products/repository-client");
+
+        const productId =
+          subscription.planId === SubscriptionPlan.SUBSCRIPTION
+            ? ProductIds.SUBSCRIPTION
+            : null;
+
+        if (productId) {
+          const product = productsRepository.getProduct(productId, "en-GLOBAL");
+
+          // Use subscription update event ID for idempotency
+          const eventId = `sub_update_${fullSubscription.id}_${newPeriodEnd.getTime()}`;
+
+          // Check if credits already granted for this period
+          const { creditPacks } = await import("../credits/db");
+          const { sql } = await import("drizzle-orm");
+          const [existingPack] = await db
+            .select()
+            .from(creditPacks)
+            .where(sql`${creditPacks.metadata}->>'sessionId' = ${eventId}`)
+            .limit(1);
+
+          if (!existingPack) {
+            await CreditRepository.addUserCredits(
+              subscription.userId,
+              product.credits,
+              "subscription",
+              logger,
+              newPeriodEnd,
+              eventId,
+            );
+
+            logger.info("Granted renewal credits", {
+              userId: subscription.userId,
+              credits: product.credits,
+              expiresAt: newPeriodEnd.toISOString(),
+            });
+          } else {
+            logger.debug("Renewal credits already granted for this period", {
+              userId: subscription.userId,
+              eventId,
+            });
+          }
+        }
+      }
+
+      logger.debug("Subscription updated successfully", {
+        subscriptionId: fullSubscription.id,
+        status,
+        cancelAtPeriodEnd: fullSubscription.cancel_at_period_end,
+        cancelAt: fullSubscription.cancel_at,
+        periodRenewed,
+      });
+    } catch (error) {
+      logger.error("Failed to process subscription update", {
+        error: parseError(error),
+        subscriptionId: stripeSubscription.id,
+      });
+    }
+  }
+
+  /**
+   * Sync subscription with Stripe and expire old credits
+   * Use this to fix subscription state mismatches
+   */
+  static async syncSubscriptionWithStripe(
+    userId: string,
+    logger: EndpointLogger,
+  ): Promise<ResponseType<{ message: string; changes: string[] }>> {
+    try {
+      const changes: string[] = [];
+
+      // Get local subscription
+      const [localSubscription] = await db
+        .select()
+        .from(subscriptions)
+        .where(eq(subscriptions.userId, userId))
+        .limit(1);
+
+      if (!localSubscription) {
+        return fail({
+          message: "app.api.subscription.errors.not_found",
+          errorType: ErrorResponseTypes.NOT_FOUND,
+        });
+      }
+
+      if (!localSubscription.providerSubscriptionId) {
+        return fail({
+          message: "app.api.subscription.errors.no_provider_id",
+          errorType: ErrorResponseTypes.BAD_REQUEST,
+        });
+      }
+
+      logger.info("Syncing subscription with Stripe", {
+        userId,
+        subscriptionId: localSubscription.providerSubscriptionId,
+      });
+
+      // Try to fetch subscription from Stripe
+      let stripeSubscription: Stripe.Subscription | null = null;
+      try {
+        stripeSubscription = await getStripe.subscriptions.retrieve(
+          localSubscription.providerSubscriptionId,
+        );
+      } catch (error) {
+        const stripeError = error as { code?: string };
+        if (stripeError.code === "resource_missing") {
+          logger.warn(
+            "Subscription not found in Stripe - marking as canceled",
+            {
+              subscriptionId: localSubscription.providerSubscriptionId,
+            },
+          );
+
+          // Subscription doesn't exist in Stripe - mark as canceled
+          await db
+            .update(subscriptions)
+            .set({
+              status: SubscriptionStatus.CANCELED,
+              canceledAt: new Date(),
+              endedAt: localSubscription.currentPeriodEnd || new Date(),
+              providerSubscriptionId: null, // Clear invalid subscription ID
+              updatedAt: new Date(),
+            })
+            .where(eq(subscriptions.id, localSubscription.id));
+
+          changes.push("Marked subscription as canceled (not found in Stripe)");
+        } else {
+          // Other Stripe errors
+          logger.error("Failed to retrieve subscription from Stripe", {
+            error: parseError(error),
+            subscriptionId: localSubscription.providerSubscriptionId,
+          });
+          return fail({
+            message: "app.api.subscription.sync.stripe_error",
+            errorType: ErrorResponseTypes.EXTERNAL_SERVICE_ERROR,
+            messageParams: { error: parseError(error).message },
+          });
+        }
+      }
+
+      // Sync status if subscription exists in Stripe
+      if (stripeSubscription) {
+        const { currentPeriodStart, currentPeriodEnd } =
+          calculateSubscriptionPeriod(stripeSubscription);
+
+        let newStatus: typeof SubscriptionStatusValue;
+        switch (stripeSubscription.status) {
+          case "active":
+            newStatus = SubscriptionStatus.ACTIVE;
+            break;
+          case "canceled":
+            newStatus = SubscriptionStatus.CANCELED;
+            break;
+          case "past_due":
+          case "unpaid":
+            newStatus = SubscriptionStatus.PAST_DUE;
+            break;
+          default:
+            newStatus = SubscriptionStatus.ACTIVE;
+            break;
+        }
+
+        if (newStatus !== localSubscription.status) {
+          await db
+            .update(subscriptions)
+            .set({
+              status: newStatus,
+              currentPeriodStart: new Date(currentPeriodStart * 1000),
+              currentPeriodEnd: new Date(currentPeriodEnd * 1000),
+              cancelAtPeriodEnd: stripeSubscription.cancel_at_period_end,
+              cancelAt: stripeSubscription.cancel_at
+                ? new Date(stripeSubscription.cancel_at * 1000)
+                : null,
+              canceledAt:
+                stripeSubscription.canceled_at && !localSubscription.canceledAt
+                  ? new Date(stripeSubscription.canceled_at * 1000)
+                  : localSubscription.canceledAt,
+              updatedAt: new Date(),
+            })
+            .where(eq(subscriptions.id, localSubscription.id));
+
+          changes.push(
+            `Updated subscription status from ${localSubscription.status} to ${newStatus}`,
+          );
+        }
+      }
+
+      // Expire old credit packs
+      const { CreditRepository } = await import("../credits/repository");
+      const expiryResult = await CreditRepository.expireCredits(logger);
+
+      if (expiryResult.success && expiryResult.data > 0) {
+        changes.push(`Expired ${expiryResult.data} credit pack(s)`);
+      }
+
+      logger.info("Subscription sync completed", {
+        userId,
+        changes,
+      });
+
+      return success({
+        message: "app.api.subscription.sync.success",
+        changes,
+      });
+    } catch (error) {
+      logger.error("Failed to sync subscription with Stripe", {
+        error: parseError(error),
+        userId,
+      });
+      return fail({
+        message: "app.api.subscription.sync.failed",
+        errorType: ErrorResponseTypes.INTERNAL_ERROR,
+        messageParams: { error: parseError(error).message },
+      });
+    }
+  }
+}
+
+// Type for native repository type checking
+export type SubscriptionRepositoryType = Pick<
+  typeof SubscriptionRepository,
+  keyof typeof SubscriptionRepository
+>;

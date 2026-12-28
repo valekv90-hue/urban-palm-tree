@@ -1,0 +1,93 @@
+name: Release to npm
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+  create:
+    tags:
+      - "*"
+
+jobs:
+  # Run checks on PRs and non-tag pushes
+  check:
+    if: "!startsWith(github.ref, 'refs/tags/')"
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Cache dependencies
+        uses: actions/cache@v4
+        with:
+          path: |
+            **/node_modules
+            ~/.bun/install/cache
+          key: ${{ runner.os }}-bun-${{ hashFiles('**/bun.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-bun-
+
+      - name: Setup environment
+        run: cp .env.example .env
+
+      - name: Install dependencies
+        run: bun install
+
+      - name: Run checks (lint, typecheck, tests)
+        run: src/app/api/[locale]/system/unified-interface/cli/vibe-runtime.ts check
+
+      - name: Build package (dry run)
+        run: src/app/api/[locale]/system/unified-interface/cli/vibe-runtime.ts builder
+
+  # Publish to npm on tag creation using the release tool
+  publish-npm:
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Set up Node.js (for npm publish)
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          registry-url: https://registry.npmjs.org/
+
+      - name: Cache dependencies
+        uses: actions/cache@v4
+        with:
+          path: |
+            **/node_modules
+            ~/.bun/install/cache
+          key: ${{ runner.os }}-bun-${{ hashFiles('**/bun.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-bun-
+
+      - name: Setup environment
+        run: cp .env.example .env
+
+      - name: Install dependencies
+        run: bun install
+
+      # Use release tool in CI mode for proper release workflow
+      # This runs checks, builds, and publishes according to release.config.ts
+      - name: Run release (CI mode)
+        run: src/app/api/[locale]/system/unified-interface/cli/vibe-runtime.ts release --ci --skip-git-tag --skip-git-push
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}

@@ -1,0 +1,254 @@
+/**
+ * Guard Start Endpoint Definition
+ * Start guard environments for VSCode projects
+ */
+
+import { z } from "zod";
+
+import { createEndpoint } from "@/app/api/[locale]/system/unified-interface/shared/endpoints/definition/create";
+import {
+  objectField,
+  requestField,
+  responseField,
+} from "@/app/api/[locale]/system/unified-interface/shared/field/utils-new";
+import {
+  EndpointErrorTypes,
+  FieldDataType,
+  LayoutType,
+  Methods,
+  WidgetType,
+} from "@/app/api/[locale]/system/unified-interface/shared/types/enums";
+
+import { UserRole } from "../../../user/user-roles/enum";
+
+const { POST } = createEndpoint({
+  method: Methods.POST,
+  path: ["system", "guard", "start"],
+  title: "app.api.system.guard.start.title",
+  description: "app.api.system.guard.start.description",
+  category: "app.api.system.guard.category",
+  tags: ["app.api.system.guard.start.tag"],
+  icon: "lock",
+  allowedRoles: [
+    UserRole.ADMIN,
+    UserRole.WEB_OFF,
+    UserRole.AI_TOOL_OFF,
+    UserRole.PRODUCTION_OFF,
+  ],
+  aliases: ["guard", "guard:start", "guard-start"],
+
+  fields: objectField(
+    {
+      type: WidgetType.CONTAINER,
+      title: "app.api.system.guard.start.container.title",
+      description: "app.api.system.guard.start.container.description",
+      layoutType: LayoutType.GRID,
+      columns: 12,
+    },
+    { request: "data", response: true },
+    {
+      // === REQUEST FIELDS ===
+      projectPath: requestField({
+        type: WidgetType.FORM_FIELD,
+        fieldType: FieldDataType.TEXT,
+        label: "app.api.system.guard.start.fields.projectPath.title",
+        description:
+          "app.api.system.guard.start.fields.projectPath.description",
+        placeholder:
+          "app.api.system.guard.start.fields.projectPath.placeholder",
+        columns: 6,
+        schema: z.string().optional(),
+      }),
+
+      startAll: requestField({
+        type: WidgetType.FORM_FIELD,
+        fieldType: FieldDataType.BOOLEAN,
+        label: "app.api.system.guard.start.fields.startAll.title",
+        description: "app.api.system.guard.start.fields.startAll.description",
+        columns: 12,
+        schema: z.boolean().optional().default(false),
+      }),
+
+      guardIdInput: requestField({
+        type: WidgetType.FORM_FIELD,
+        fieldType: FieldDataType.TEXT,
+        label: "app.api.system.guard.start.fields.guardId.title",
+        description: "app.api.system.guard.start.fields.guardId.description",
+        placeholder: "app.api.system.guard.start.fields.guardId.placeholder",
+        columns: 6,
+        schema: z.string().optional(),
+      }),
+
+      // === RESPONSE FIELDS ===
+      summary: objectField(
+        {
+          type: WidgetType.CONTAINER,
+          title: "app.api.system.guard.start.fields.summary.title",
+          layoutType: LayoutType.GRID,
+          columns: 3,
+        },
+        { response: true },
+        {
+          totalStarted: responseField({
+            type: WidgetType.TEXT,
+            content: "app.api.system.guard.start.fields.totalStarted.title",
+            fieldType: FieldDataType.NUMBER,
+            schema: z.coerce.number(),
+          }),
+          status: responseField({
+            type: WidgetType.TEXT,
+            content: "app.api.system.guard.start.fields.status.title",
+            fieldType: FieldDataType.TEXT,
+            schema: z.string(),
+          }),
+          hasIssues: responseField({
+            type: WidgetType.TEXT,
+            content: "app.api.system.guard.start.fields.hasIssues.title",
+            fieldType: FieldDataType.BOOLEAN,
+            schema: z.boolean(),
+          }),
+        },
+      ),
+
+      output: responseField({
+        type: WidgetType.TEXT,
+        content: "app.api.system.guard.start.fields.output.title",
+        schema: z.string(),
+      }),
+
+      guardId: responseField({
+        type: WidgetType.TEXT,
+        content: "app.api.system.guard.start.fields.guardId.title",
+        schema: z.string(),
+      }),
+
+      username: responseField({
+        type: WidgetType.TEXT,
+        content:
+          "app.api.system.guard.start.fields.startedGuards.columns.username",
+        schema: z.string(),
+      }),
+
+      guardProjectPath: responseField({
+        type: WidgetType.TEXT,
+        content:
+          "app.api.system.guard.start.fields.startedGuards.columns.projectPath",
+        schema: z.string(),
+      }),
+
+      scriptPath: responseField({
+        type: WidgetType.TEXT,
+        content: "app.api.system.guard.start.fields.output.title",
+        schema: z.string(),
+      }),
+    },
+  ),
+
+  // === ERROR HANDLING ===
+  errorTypes: {
+    [EndpointErrorTypes.VALIDATION_FAILED]: {
+      title: "app.api.system.guard.start.errors.validation.title",
+      description: "app.api.system.guard.start.errors.validation.description",
+    },
+    [EndpointErrorTypes.NETWORK_ERROR]: {
+      title: "app.api.system.guard.start.errors.internal.title",
+      description: "app.api.system.guard.start.errors.internal.description",
+    },
+    [EndpointErrorTypes.UNAUTHORIZED]: {
+      title: "app.api.system.guard.start.errors.unauthorized.title",
+      description: "app.api.system.guard.start.errors.unauthorized.description",
+    },
+    [EndpointErrorTypes.FORBIDDEN]: {
+      title: "app.api.system.guard.start.errors.unauthorized.title",
+      description: "app.api.system.guard.start.errors.unauthorized.description",
+    },
+    [EndpointErrorTypes.NOT_FOUND]: {
+      title: "app.api.system.guard.start.errors.notFound.title",
+      description: "app.api.system.guard.start.errors.notFound.description",
+    },
+    [EndpointErrorTypes.SERVER_ERROR]: {
+      title: "app.api.system.guard.start.errors.internal.title",
+      description: "app.api.system.guard.start.errors.internal.description",
+    },
+    [EndpointErrorTypes.UNKNOWN_ERROR]: {
+      title: "app.api.system.guard.start.errors.internal.title",
+      description: "app.api.system.guard.start.errors.internal.description",
+    },
+    [EndpointErrorTypes.UNSAVED_CHANGES]: {
+      title: "app.api.system.guard.start.errors.internal.title",
+      description: "app.api.system.guard.start.errors.internal.description",
+    },
+    [EndpointErrorTypes.CONFLICT]: {
+      title: "app.api.system.guard.start.errors.conflict.title",
+      description: "app.api.system.guard.start.errors.conflict.description",
+    },
+  },
+
+  // === SUCCESS HANDLING ===
+  successTypes: {
+    title: "app.api.system.guard.start.success.title",
+    description: "app.api.system.guard.start.success.description",
+  },
+
+  // === EXAMPLES ===
+  examples: {
+    requests: {
+      default: {
+        projectPath: "/home/user/projects/my-project",
+      },
+      byGuardId: {
+        guardIdInput: "guard_my_project_abc123",
+      },
+      startAll: {
+        startAll: true,
+      },
+    },
+    responses: {
+      default: {
+        summary: {
+          totalStarted: 1,
+          status: "🚀 Guard Ready",
+          hasIssues: false,
+        },
+        output: "🚀 Guard started successfully for project 'my-project'",
+        guardId: "guard_my_project_abc123",
+        username: "guard_my_project",
+        guardProjectPath: "/home/user/projects/my-project",
+        scriptPath: "/home/user/projects/my-project/.vscode/.guard.sh",
+      },
+      byGuardId: {
+        summary: {
+          totalStarted: 1,
+          status: "🚀 Guard Ready",
+          hasIssues: false,
+        },
+        output: "🚀 Guard 'guard_my_project_abc123' started successfully",
+        guardId: "guard_my_project_abc123",
+        username: "guard_my_project",
+        guardProjectPath: "/home/user/projects/my-project",
+        scriptPath: "/home/user/projects/my-project/.vscode/.guard.sh",
+      },
+      startAll: {
+        summary: {
+          totalStarted: 2,
+          status: "🚀 Guards Ready",
+          hasIssues: false,
+        },
+        output: "🚀 Started 2 guard environments",
+        guardId: "guard_my_project_abc123",
+        username: "guard_my_project",
+        guardProjectPath: "/home/user/projects/my-project",
+        scriptPath: "/home/user/projects/my-project/.vscode/.guard.sh",
+      },
+    },
+  },
+});
+
+// Export types for repository usage
+export type GuardStartRequestInput = typeof POST.types.RequestInput;
+export type GuardStartRequestOutput = typeof POST.types.RequestOutput;
+export type GuardStartResponseInput = typeof POST.types.ResponseInput;
+export type GuardStartResponseOutput = typeof POST.types.ResponseOutput;
+
+const endpoints = { POST };
+export default endpoints;
