@@ -1,0 +1,546 @@
+@import "tailwindcss";
+@source "../..";
+@source not "../../**/i18n/**";
+@source not "../../app-tanstack/**";
+@source not "../../app-native/**";
+@source not "../../**/generated/**";
+@source not "../../**/generated.ts";
+@source not "../../**/*.gen.ts";
+@source not "../../**/*.route.ts";
+@source not "../../api/**/test-files/**";
+@source not "../../**/testing/**";
+@source not "../../**/repository.ts";
+@source not "../../**/repository/**";
+@source not "../../**/route.ts";
+@source not "../../**/models.ts";
+@source not "../../**/hooks.ts";
+@source not "../../**/hooks/**";
+@source not "../../**/enum.ts";
+@source not "../../**/types.ts";
+@source not "../../**/constants.ts";
+@source not "../../**/definition.ts";
+@source not "../../**/schema.ts";
+@source not "../../**/*.test.ts";
+@source not "../../**/*.test.tsx";
+@source not "../../**/*.spec.ts";
+@source not "../../**/*.spec.tsx";
+@source not "../../config/**";
+@source not "../../drizzle/**";
+
+@plugin 'tailwindcss-animate';
+
+@custom-variant dark (&:where(html.dark, html.dark *));
+@custom-variant light (&:where(html:not(.dark), html:not(.dark) *));
+
+@theme {
+  /* Container query breakpoints */
+  --container-2xl: 48rem;
+  --container-3xl: 56rem;
+
+  /* Tailwind v4 uses color-mix() automatically for opacity modifiers */
+  /* IMPORTANT: Expose final color values directly (no nested hsl(var(...)))
+     so production minifiers don't mangle color-mix() with custom properties. */
+  --color-background: hsl(var(--background));
+  --color-foreground: hsl(var(--foreground));
+
+  --color-card: hsl(var(--card));
+  --color-card-foreground: hsl(var(--card-foreground));
+
+  --color-popover: hsl(var(--popover));
+  --color-popover-foreground: hsl(var(--popover-foreground));
+
+  --color-primary: hsl(var(--primary));
+  --color-primary-foreground: hsl(var(--primary-foreground));
+
+  --color-secondary: hsl(var(--secondary));
+  --color-secondary-foreground: hsl(var(--secondary-foreground));
+
+  --color-muted: hsl(var(--muted));
+  --color-muted-foreground: hsl(var(--muted-foreground));
+
+  --color-accent: hsl(var(--accent));
+  --color-accent-foreground: hsl(var(--accent-foreground));
+
+  --color-destructive: hsl(var(--destructive));
+  --color-destructive-foreground: hsl(var(--destructive-foreground));
+
+  /* Semantic status colors */
+  --color-success: hsl(var(--success));
+  --color-success-foreground: hsl(var(--success-foreground));
+  --color-warning: hsl(var(--warning));
+  --color-warning-foreground: hsl(var(--warning-foreground));
+  --color-info: hsl(var(--info));
+  --color-info-foreground: hsl(var(--info-foreground));
+
+  --color-border: hsl(var(--border));
+  --color-input: hsl(var(--input));
+  --color-ring: hsl(var(--ring));
+
+  --color-chart-1: hsl(var(--chart-1));
+  --color-chart-2: hsl(var(--chart-2));
+  --color-chart-3: hsl(var(--chart-3));
+  --color-chart-4: hsl(var(--chart-4));
+  --color-chart-5: hsl(var(--chart-5));
+
+  --color-sidebar: hsl(var(--sidebar-background));
+  --color-sidebar-foreground: hsl(var(--sidebar-foreground));
+  --color-sidebar-primary: hsl(var(--sidebar-primary));
+  --color-sidebar-primary-foreground: hsl(var(--sidebar-primary-foreground));
+  --color-sidebar-accent: hsl(var(--sidebar-accent));
+  --color-sidebar-accent-foreground: hsl(var(--sidebar-accent-foreground));
+  --color-sidebar-border: hsl(var(--sidebar-border));
+  --color-sidebar-ring: hsl(var(--sidebar-ring));
+
+  --radius-lg: var(--radius);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-sm: calc(var(--radius) - 4px);
+}
+
+/*
+  The default border color has changed to `currentColor` in Tailwind CSS v4,
+  so we've added these compatibility styles to make sure everything still
+  looks the same as it did with Tailwind CSS v3.
+
+  If we ever want to remove these styles, we need to add an explicit border
+  color utility to any element that depends on these defaults.
+*/
+@layer base {
+  *,
+  ::after,
+  ::before,
+  ::backdrop,
+  ::file-selector-button {
+    border-color: var(--color-gray-200, currentColor);
+  }
+}
+
+@layer utilities {
+  body {
+    font-family: Arial, Helvetica, sans-serif;
+  }
+
+  /* STT wave animation for transcribing indicator */
+  @keyframes wave {
+    0%,
+    100% {
+      height: 12px;
+    }
+
+    50% {
+      height: 24px;
+    }
+  }
+
+  /* Custom scrollbar styles for all browsers */
+  /* Firefox */
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: hsl(var(--border)) transparent;
+  }
+
+  .dark * {
+    scrollbar-color: hsl(var(--border)) transparent;
+  }
+
+  /* Webkit browsers (Chrome, Safari, Edge) */
+  *::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+  }
+
+  *::-webkit-scrollbar-track {
+    background: transparent;
+  }
+
+  *::-webkit-scrollbar-thumb {
+    background: hsl(var(--border));
+    border-radius: 4px;
+    border: 2px solid transparent;
+    background-clip: padding-box;
+  }
+
+  *::-webkit-scrollbar-thumb:hover {
+    background: hsl(var(--border) / 0.8);
+    background-clip: padding-box;
+  }
+
+  .dark *::-webkit-scrollbar-thumb {
+    background: hsl(var(--border));
+  }
+
+  .dark *::-webkit-scrollbar-thumb:hover {
+    background: hsl(var(--border) / 0.8);
+  }
+
+  /* Ensure dropdown items are interactive */
+  [data-radix-select-item]:not([data-disabled]) {
+    pointer-events: auto;
+    cursor: pointer;
+  }
+
+  [cmdk-item]:not([data-disabled]) {
+    pointer-events: auto;
+    cursor: pointer;
+  }
+
+  /* Fallback for gradient text when bg-clip-text fails */
+  @supports not (-webkit-background-clip: text) {
+    .bg-linear-to-br.from-cyan-500.to-blue-600.text-transparent.bg-clip-text {
+      color: #2563eb !important;
+      background: none !important;
+      -webkit-text-fill-color: unset !important;
+    }
+
+    .bg-linear-to-br.from-red-600.to-orange-600.text-transparent.bg-clip-text {
+      color: #dc2626 !important;
+      background: none !important;
+      -webkit-text-fill-color: unset !important;
+    }
+
+    .bg-linear-to-br.from-blue-600.to-cyan-600.text-transparent.bg-clip-text {
+      color: #2563eb !important;
+      background: none !important;
+      -webkit-text-fill-color: unset !important;
+    }
+  }
+
+  /* Additional fallback for when gradients don't render at all on Apple devices */
+  @media screen and (-webkit-min-device-pixel-ratio: 0) {
+    .bg-linear-to-br.from-cyan-500.to-blue-600.text-transparent.bg-clip-text {
+      background: linear-gradient(to right, #06b6d4, #2563eb) !important;
+      -webkit-background-clip: text !important;
+      background-clip: text !important;
+      -webkit-text-fill-color: transparent !important;
+    }
+
+    .bg-linear-to-br.from-red-600.to-orange-600.text-transparent.bg-clip-text {
+      background: linear-gradient(to right, #dc2626, #ea580c) !important;
+      -webkit-background-clip: text !important;
+      background-clip: text !important;
+      -webkit-text-fill-color: transparent !important;
+    }
+
+    .bg-linear-to-br.from-blue-600.to-cyan-600.text-transparent.bg-clip-text {
+      background: linear-gradient(to right, #2563eb, #0891b2) !important;
+      -webkit-background-clip: text !important;
+      background-clip: text !important;
+      -webkit-text-fill-color: transparent !important;
+    }
+
+    /* Stronger fallback for button gradients on Apple devices */
+    .bg-linear-to-br.from-cyan-500.to-blue-600:not(.text-transparent) {
+      background: #2563eb !important;
+      background-image: linear-gradient(to right, #06b6d4, #2563eb) !important;
+    }
+
+    .bg-linear-to-br.from-cyan-500.to-blue-600:not(.text-transparent):hover {
+      background: #1d4ed8 !important;
+      background-image: linear-gradient(to right, #0891b2, #1d4ed8) !important;
+    }
+  }
+
+  /* Emergency fallback for invisible buttons on Apple devices */
+  @supports not (background: linear-gradient(to right, #06b6d4, #2563eb)) {
+    .bg-linear-to-br.from-cyan-500.to-blue-600:not(.text-transparent) {
+      background-color: #2563eb !important;
+      background-image: none !important;
+    }
+
+    .bg-linear-to-br.from-cyan-500.to-blue-600:not(.text-transparent):hover {
+      background-color: #1d4ed8 !important;
+      background-image: none !important;
+    }
+  }
+
+  /* Fallbacks for older Chrome border colors */
+  @supports not (border-color: hsl(var(--border))) {
+    * {
+      border-color: #e2e8f0 !important;
+    }
+
+    .dark * {
+      border-color: #1e293b !important;
+    }
+
+    .border-gray-200 {
+      border-color: #e5e7eb !important;
+    }
+
+    .border-gray-300 {
+      border-color: #d1d5db !important;
+    }
+
+    .border-blue-200 {
+      border-color: #dbeafe !important;
+    }
+
+    .border-blue-300 {
+      border-color: #93c5fd !important;
+    }
+
+    .dark .border-gray-700 {
+      border-color: #374151 !important;
+    }
+
+    .dark .border-gray-800 {
+      border-color: #1f2937 !important;
+    }
+
+    /* Input and form element borders */
+    input,
+    textarea,
+    select {
+      border-color: #d1d5db !important;
+    }
+
+    .dark input,
+    .dark textarea,
+    .dark select {
+      border-color: #374151 !important;
+    }
+
+    /* Button borders */
+    button {
+      border-color: transparent !important;
+    }
+
+    /* Card and container borders */
+    .border {
+      border-color: #e2e8f0 !important;
+    }
+
+    .dark .border {
+      border-color: #1e293b !important;
+    }
+  }
+
+  /* Additional fallback for very old Chrome versions */
+  @media screen and (-webkit-min-device-pixel-ratio: 0) {
+    @supports not (color: hsl(0 0% 0%)) {
+      :root {
+        --background: #c5d3e8;
+        --foreground: #15213a;
+        --border: #a8bad4;
+        --input: #a8bad4;
+        --ring: #1e40af;
+        --primary: #1e40af;
+        --primary-foreground: #f1f5f9;
+      }
+
+      .dark {
+        --background: #0f1520;
+        --foreground: #f1f5f9;
+        --border: #253352;
+        --input: #253352;
+        --ring: #3b82f6;
+        --primary: #3b82f6;
+        --primary-foreground: #f1f5f9;
+      }
+    }
+  }
+}
+
+@layer base {
+  :root {
+    /* Fallbacks for older browsers */
+    --background: #c5d3e8;
+    --foreground: #15213a;
+    --card: #e8eef6;
+    --card-foreground: #15213a;
+    --popover: #e8eef6;
+    --popover-foreground: #15213a;
+    --primary: #1e40af;
+    --primary-foreground: #f1f5f9;
+    --secondary: #d6e0f0;
+    --secondary-foreground: #1c2d4d;
+    --muted: #cdd8ea;
+    --muted-foreground: #4b5e7a;
+    --accent: #d2ddf0;
+    --accent-foreground: #1c2d4d;
+    --destructive: #dc2626;
+    --destructive-foreground: #f1f5f9;
+    --success: #16a34a;
+    --success-foreground: #f1f5f9;
+    --warning: #ea8c00;
+    --warning-foreground: #f1f5f9;
+    --info: #0e7490;
+    --info-foreground: #f1f5f9;
+    --border: #a8bad4;
+    --input: #a8bad4;
+    --ring: #1e40af;
+
+    /* Modern HSL values - Sapphire with blue-tinted surfaces */
+    --background: 217 64% 89%;
+    --foreground: 224 40% 15%;
+    --card: 222 70% 94%;
+    --card-foreground: 224 40% 15%;
+    --popover: 222 70% 94%;
+    --popover-foreground: 224 40% 15%;
+    --primary: 224 71% 40%;
+    --primary-foreground: 210 40% 98%;
+    --secondary: 222 50% 90%;
+    --secondary-foreground: 224 35% 20%;
+    --muted: 220 40% 88%;
+    --muted-foreground: 224 20% 40%;
+    --accent: 224 50% 90%;
+    --accent-foreground: 224 35% 20%;
+    --destructive: 0 72% 51%;
+    --destructive-foreground: 210 40% 98%;
+    --success: 142 71% 45%;
+    --success-foreground: 210 40% 98%;
+    --warning: 37 91% 55%;
+    --warning-foreground: 210 40% 98%;
+    --info: 192 91% 36%;
+    --info-foreground: 210 40% 98%;
+    --border: 222 45% 84%;
+    --input: 222 45% 84%;
+    --ring: 224 71% 40%;
+    --chart-1: 224 71% 40%;
+    --chart-2: 142 71% 45%;
+    --chart-3: 192 91% 36%;
+    --chart-4: 37 91% 55%;
+    --chart-5: 340 80% 63%;
+    --radius: 0.5rem;
+    --sidebar-background: 222 55% 92%;
+    --sidebar-foreground: 224 35% 18%;
+    --sidebar-primary: 224 71% 40%;
+    --sidebar-primary-foreground: 210 40% 98%;
+    --sidebar-accent: 224 50% 90%;
+    --sidebar-accent-foreground: 224 35% 18%;
+    --sidebar-border: 222 45% 84%;
+    --sidebar-ring: 224 71% 40%;
+  }
+
+  .dark {
+    /* Fallbacks for older browsers */
+    --background: #0f1520;
+    --foreground: #f1f5f9;
+    --card: #151d2e;
+    --card-foreground: #f1f5f9;
+    --popover: #151d2e;
+    --popover-foreground: #f1f5f9;
+    --primary: #3b82f6;
+    --primary-foreground: #f1f5f9;
+    --secondary: #1a2540;
+    --secondary-foreground: #d4dce8;
+    --muted: #192338;
+    --muted-foreground: #8b9bb5;
+    --accent: #1e3060;
+    --accent-foreground: #d4dce8;
+    --destructive: #ef4444;
+    --destructive-foreground: #f1f5f9;
+    --success: #22c55e;
+    --success-foreground: #f1f5f9;
+    --warning: #f59e0b;
+    --warning-foreground: #0f1520;
+    --info: #06b6d4;
+    --info-foreground: #f1f5f9;
+    --border: #253352;
+    --input: #253352;
+    --ring: #3b82f6;
+
+    /* Modern HSL values - Sapphire dark with deep blue surfaces */
+    --background: 225 40% 8%;
+    --foreground: 210 40% 98%;
+    --card: 225 35% 10%;
+    --card-foreground: 210 40% 98%;
+    --popover: 225 35% 10%;
+    --popover-foreground: 210 40% 98%;
+    --primary: 221 83% 53%;
+    --primary-foreground: 210 40% 98%;
+    --secondary: 225 28% 16%;
+    --secondary-foreground: 214 32% 91%;
+    --muted: 225 25% 15%;
+    --muted-foreground: 218 18% 62%;
+    --accent: 224 50% 24%;
+    --accent-foreground: 214 32% 91%;
+    --destructive: 0 84% 60%;
+    --destructive-foreground: 210 40% 98%;
+    --success: 142 69% 58%;
+    --success-foreground: 210 40% 98%;
+    --warning: 38 92% 50%;
+    --warning-foreground: 225 40% 8%;
+    --info: 188 94% 43%;
+    --info-foreground: 210 40% 98%;
+    --border: 225 22% 22%;
+    --input: 225 22% 22%;
+    --ring: 221 83% 53%;
+    --chart-1: 221 83% 53%;
+    --chart-2: 142 69% 58%;
+    --chart-3: 188 94% 43%;
+    --chart-4: 38 92% 50%;
+    --chart-5: 340 80% 63%;
+    --sidebar-background: 225 40% 6%;
+    --sidebar-foreground: 210 40% 96%;
+    --sidebar-primary: 221 83% 53%;
+    --sidebar-primary-foreground: 210 40% 98%;
+    --sidebar-accent: 225 28% 16%;
+    --sidebar-accent-foreground: 210 40% 96%;
+    --sidebar-border: 225 22% 18%;
+    --sidebar-ring: 221 83% 53%;
+  }
+}
+
+@layer base {
+  * {
+    @apply border-border;
+  }
+
+  body {
+    @apply bg-background text-foreground;
+  }
+
+  .container {
+    @apply mx-auto px-4 md:px-6;
+  }
+
+  /* Fix for cut-off bottoms of letters */
+  h1,
+  h2,
+  h3,
+  h4,
+  h5,
+  h6 {
+    @apply leading-tight tracking-tight;
+  }
+
+  p {
+    @apply leading-relaxed;
+  }
+}
+
+html {
+  scroll-behavior: smooth;
+  scroll-padding-top: 4rem;
+  /* Default for smaller screens (64px) */
+}
+
+@media (min-width: 768px) {
+  /* Tailwind's md breakpoint */
+  html {
+    scroll-padding-top: 5rem;
+    /* For md and above (80px) */
+  }
+}
+
+/* Additional typography improvements */
+.text-balance {
+  text-wrap: balance;
+}
+
+/* Fix for button text alignment */
+button,
+.button {
+  line-height: 1.5;
+}
+
+/* Improve form elements */
+input,
+select,
+textarea {
+  line-height: 1.5;
+}
+
+.container {
+  margin: 0 auto;
+}

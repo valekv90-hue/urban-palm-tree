@@ -1,0 +1,4181 @@
+/**
+ * Credit Repository
+ * Wallet-based credit system with lead-to-lead and lead-to-user linking
+ *
+ * CRITICAL ARCHITECTURE:
+ *
+ * 1. WALLET STRUCTURE:
+ *    - Lead Wallets: Each lead has separate wallet with FREE credits (0-20 per pool)
+ *    - User Wallets: Each user has separate wallet with PAID credits ONLY (no free credits)
+ *    - Linked Leads: All leads linked to a user maintain separate wallets
+ *
+ * 2. FREE CREDIT POOL (20 credits shared):
+ *    - All linked leads share ONE pool of max 20 free credits total
+ *    - NOT 20 credits per lead - prevents gaming the system
+ *    - Free credits stored in lead wallets only (never in user wallets)
+ *    - Monthly renewal: entire pool resets to 20 total (not per lead)
+ *
+ * 3. WALLET LINKING:
+ *    - Lead-to-lead: via leadLeadLinks table (track page, referrals)
+ *    - Lead-to-user: via userLeadLinks table (signup, login)
+ *    - When leads link: free credits redistribute across pool
+ *    - When lead links to user: lead wallet keeps free credits, user wallet gets paid credits
+ *
+ * 4. BALANCE CALCULATION:
+ *    - For Leads (not logged in): Sum all linked lead wallets (free + paid)
+ *    - For Users (logged in): Sum all linked lead wallets + user wallet (free from leads + paid from user)
+ *    - Spending priority: Free credits first, then paid credits
+ *
+ * 5. TRANSACTION HISTORY:
+ *    - For Leads: Show own wallet transactions + aggregated usage from other linked leads
+ *    - For Users: Show current lead + user wallet transactions + aggregated usage from other linked leads
+ *
+ * All transactions are immutable audit logs
+ */
+
+import {
+  and,
+  desc,
+  eq,
+  gte,
+  inArray,
+  isNull,
+  lt,
+  not,
+  or,
+  sql,
+} from "drizzle-orm";
+import {
+  ErrorResponseTypes,
+  fail,
+  type ResponseType,
+  success,
+} from "next-vibe/shared/types/response.schema";
+
+import {
+  leadLeadLinks,
+  leads,
+  userLeadLinks,
+} from "@/app/api/[locale]/leads/db";
+import { LeadSource, LeadStatus } from "@/app/api/[locale]/leads/enum";
+import { paymentInvoices } from "@/app/api/[locale]/payment/db";
+import type { CreditPackCheckoutSession } from "@/app/api/[locale]/payment/providers/types";
+import { parseError } from "@/app/api/[locale]/shared/utils/parse-error";
+import { subscriptions } from "@/app/api/[locale]/subscription/db";
+import { SubscriptionStatus } from "@/app/api/[locale]/subscription/enum";
+import { db } from "@/app/api/[locale]/system/db";
+import type { EndpointLogger } from "@/app/api/[locale]/system/unified-interface/shared/logger/endpoint";
+import type { JwtPayloadType } from "@/app/api/[locale]/user/auth/types";
+import { UserRole } from "@/app/api/[locale]/user/user-roles/enum";
+import type { CountryLanguage } from "@/i18n/core/config";
+import { getLanguageAndCountryFromLocale } from "@/i18n/core/language-utils";
+
+import {
+  type ChatModelId,
+  chatModelOptionsIndex,
+} from "../agent/ai-stream/models";
+import type {
+  AudioVisionModelId,
+  ImageVisionModelId,
+  VideoVisionModelId,
+} from "../agent/ai-stream/vision-models";
+import { ProductIds, productsRepository } from "../products/repository-client";
+import { payoutRequests } from "../referral/db";
+import { PayoutStatus } from "../referral/enum";
+import { withTransaction } from "../system/db/utils/repository-helpers";
+import { createEndpointEmitter } from "../system/unified-interface/websocket/endpoint-emitter";
+import { FREE_CREDIT_POOL } from "./constants";
+import {
+  creditPacks,
+  creditTransactions,
+  type CreditWallet,
+  creditWallets,
+} from "./db";
+import { getPoolBalance } from "./db-functions";
+import type { CreditsGetResponseOutput } from "./definition";
+import creditsDefinitions from "./definition";
+import {
+  CreditPackType,
+  type CreditPackTypeValue,
+  CreditTransactionType,
+  CreditTypeIdentifier,
+  type CreditTypeIdentifierValue,
+} from "./enum";
+import type {
+  CreditsHistoryGetRequestOutput,
+  CreditsHistoryGetResponseOutput,
+} from "./history/definition";
+import type { CreditsT } from "./i18n";
+import { PublicCapRepository } from "./public-cap/repository";
+
+export interface CreditIdentifier {
+  userId?: string;
+  leadId: string;
+}
+
+export interface CreditPool {
+  userWallet: CreditWallet | null;
+  leadWallets: CreditWallet[];
+  poolId: string;
+  poolType: string;
+}
+
+export interface CreditTransactionOutput {
+  id: string;
+  amount: number;
+  balanceAfter: number;
+  type: string;
+  modelId?: string | null;
+  messageId: string | null;
+  createdAt: Date;
+}
+
+interface GetOrCreateLeadByIpResult {
+  leadId: string;
+  credits: number;
+}
+interface DeductCreditsResult {
+  partial?: boolean;
+}
+interface DeductForModelResult {
+  messageId?: string;
+  partialDeduction?: boolean;
+}
+interface AddReferralBonusResult {
+  packId: string;
+  transactionId: string;
+}
+
+/**
+ * Credit Repository Implementation
+ * Uses simplified wallet-based architecture
+ */
+export class CreditRepository {
+  /**
+   * Initial free credits for new wallets
+   * Uses the FREE_TIER product definition as single source of truth
+   */
+  private static getInitialFreeCredits(locale: CountryLanguage): number {
+    return productsRepository.getProduct(ProductIds.FREE_TIER, locale).credits;
+  }
+
+  /**
+   * Get pool for a user: user wallet + all linked lead wallets
+   */
+  static async getUserPool(
+    userId: string,
+    logger: EndpointLogger,
+    t: CreditsT,
+    locale: CountryLanguage,
+  ): Promise<ResponseType<CreditPool>> {
+    try {
+      // Get user wallet
+      const userWalletResult = await CreditRepository.getOrCreateUserWallet(
+        userId,
+        logger,
+        t,
+      );
+      if (!userWalletResult.success) {
+        return userWalletResult;
+      }
+
+      // Get all linked leads
+      const linkedLeads = await db
+        .select({ leadId: userLeadLinks.leadId })
+        .from(userLeadLinks)
+        .where(eq(userLeadLinks.userId, userId));
+
+      const linkedLeadIds = linkedLeads.map((l) => l.leadId);
+
+      let leadWallets =
+        linkedLeadIds.length > 0
+          ? await db
+              .select()
+              .from(creditWallets)
+              .where(inArray(creditWallets.leadId, linkedLeadIds))
+          : [];
+
+      // Auto-create missing lead wallets (can happen when a lead is linked at login/signup
+      // but no wallet was ever created for it via the IP-tracking flow)
+      if (linkedLeadIds.length > 0 && leadWallets.length === 0) {
+        const primaryLeadId = linkedLeadIds[0];
+        const walletResult = await CreditRepository.getOrCreateLeadWallet(
+          primaryLeadId,
+          logger,
+          t,
+          locale,
+        );
+        if (walletResult.success) {
+          leadWallets = [walletResult.data];
+        } else {
+          logger.warn("Failed to auto-create missing lead wallet", {
+            userId,
+            leadId: primaryLeadId,
+          });
+        }
+      }
+
+      return success({
+        userWallet: userWalletResult.data,
+        leadWallets,
+        poolId: userId,
+        poolType: "USER_POOL",
+      });
+    } catch (error) {
+      logger.error("Failed to get user pool", parseError(error));
+      return fail({
+        errorType: ErrorResponseTypes.INTERNAL_ERROR,
+        message: t("errors.getBalanceFailed"),
+      });
+    }
+  }
+
+  /**
+   * Read-only version of getUserPool - does NOT create wallets or trigger side effects.
+   * Use for admin reads of another user's data.
+   */
+  private static async getUserPoolReadOnly(
+    userId: string,
+    logger: EndpointLogger,
+    t: CreditsT,
+  ): Promise<ResponseType<CreditPool>> {
+    try {
+      const [userWallet] = await db
+        .select()
+        .from(creditWallets)
+        .where(eq(creditWallets.userId, userId))
+        .limit(1);
+
+      if (!userWallet) {
+        return success({
+          userWallet: null,
+          leadWallets: [],
+          poolId: userId,
+          poolType: "USER_POOL",
+        });
+      }
+
+      const linkedLeads = await db
+        .select({ leadId: userLeadLinks.leadId })
+        .from(userLeadLinks)
+        .where(eq(userLeadLinks.userId, userId));
+
+      const linkedLeadIds = linkedLeads.map((l) => l.leadId);
+
+      const leadWallets =
+        linkedLeadIds.length > 0
+          ? await db
+              .select()
+              .from(creditWallets)
+              .where(inArray(creditWallets.leadId, linkedLeadIds))
+          : [];
+
+      return success({
+        userWallet,
+        leadWallets,
+        poolId: userId,
+        poolType: "USER_POOL",
+      });
+    } catch (error) {
+      logger.error("Failed to get user pool (read-only)", parseError(error));
+      return fail({
+        errorType: ErrorResponseTypes.INTERNAL_ERROR,
+        message: t("errors.getBalanceFailed"),
+      });
+    }
+  }
+
+  /**
+   * Get pool for a lead: only lead wallets, no user wallet
+   */
+  static async getLeadPoolOnly(
+    leadId: string,
+    logger: EndpointLogger,
+    t: CreditsT,
+    locale: CountryLanguage,
+  ): Promise<ResponseType<CreditPool>> {
+    try {
+      const connectedLeadIds =
+        await CreditRepository.findConnectedLeads(leadId);
+
+      let leadWallets = await db
+        .select()
+        .from(creditWallets)
+        .where(inArray(creditWallets.leadId, connectedLeadIds));
+
+      if (leadWallets.length === 0) {
+        const walletResult = await CreditRepository.getOrCreateLeadWallet(
+          leadId,
+          logger,
+          t,
+          locale,
+        );
+        if (!walletResult.success) {
+          return walletResult;
+        }
+        leadWallets = [walletResult.data];
+      }
+
+      return success({
+        userWallet: null,
+        leadWallets,
+        poolId: leadId,
+        poolType: "LEAD_POOL",
+      });
+    } catch (error) {
+      logger.error("Failed to get lead pool", parseError(error));
+      return fail({
+        errorType: ErrorResponseTypes.INTERNAL_ERROR,
+        message: t("errors.getBalanceFailed"),
+      });
+    }
+  }
+
+  /**
+   * Get pool for a lead - uses graph traversal to find all connected leads
+   * If lead is linked to a user, returns the full user pool (user wallet + lead wallets)
+   * This is used for internal operations where we want full pool behavior
+   * NEW ARCHITECTURE: Creates wallet for primary lead if needed, but not for connected leads
+   */
+  static async getLeadPool(
+    leadId: string,
+    logger: EndpointLogger,
+    t: CreditsT,
+    locale: CountryLanguage,
+  ): Promise<ResponseType<CreditPool>> {
+    try {
+      // Check if lead is linked to a user
+      const [userLink] = await db
+        .select()
+        .from(userLeadLinks)
+        .where(eq(userLeadLinks.leadId, leadId))
+        .limit(1);
+
+      if (userLink) {
+        // Lead is linked to user -> return user's pool
+        return CreditRepository.getUserPool(userLink.userId, logger, t, locale);
+      }
+
+      // Lead is not linked to user -> find lead-to-lead pool
+      const connectedLeadIds =
+        await CreditRepository.findConnectedLeads(leadId);
+
+      // Get EXISTING wallets for all connected leads
+      let leadWallets = await db
+        .select()
+        .from(creditWallets)
+        .where(inArray(creditWallets.leadId, connectedLeadIds));
+
+      // If no wallets exist, create wallet for the PRIMARY lead only
+      if (leadWallets.length === 0) {
+        const walletResult = await CreditRepository.getOrCreateLeadWallet(
+          leadId,
+          logger,
+          t,
+          locale,
+        );
+        if (!walletResult.success) {
+          return walletResult;
+        }
+        leadWallets = [walletResult.data];
+      }
+
+      // NO LAZY CREATION for connected leads - they get wallets when accessed directly
+
+      // Primary lead is the oldest
+      const sortedWallets = leadWallets.toSorted(
+        (a, b) => a.createdAt.getTime() - b.createdAt.getTime(),
+      );
+      const primaryLead = sortedWallets[0];
+
+      return success({
+        userWallet: null,
+        leadWallets,
+        poolId: primaryLead?.leadId || leadId,
+        poolType: "LEAD_POOL",
+      });
+    } catch (error) {
+      logger.error("Failed to get lead pool", parseError(error));
+      return fail({
+        errorType: ErrorResponseTypes.INTERNAL_ERROR,
+        message: t("errors.getBalanceFailed"),
+      });
+    }
+  }
+
+  /**
+   * Find all leads connected via lead_lead_links table using graph traversal
+   */
+  private static async findConnectedLeads(
+    startLeadId: string,
+  ): Promise<string[]> {
+    const visited = new Set<string>();
+    const queue = [startLeadId];
+
+    while (queue.length > 0) {
+      const currentLeadId = queue.shift()!;
+
+      if (visited.has(currentLeadId)) {
+        continue;
+      }
+      visited.add(currentLeadId);
+
+      // Find all links where current lead is either lead1 or lead2
+      const links = await db
+        .select()
+        .from(leadLeadLinks)
+        .where(
+          or(
+            eq(leadLeadLinks.leadId1, currentLeadId),
+            eq(leadLeadLinks.leadId2, currentLeadId),
+          ),
+        );
+
+      for (const link of links) {
+        // Get the other lead in the link
+        const otherLeadId =
+          link.leadId1 === currentLeadId ? link.leadId2 : link.leadId1;
+        if (!visited.has(otherLeadId)) {
+          queue.push(otherLeadId);
+        }
+      }
+    }
+
+    return [...visited];
+  }
+
+  /**
+   * Expire all expired credit packs for given wallet IDs
+   * Called automatically before balance calculations
+   */
+  private static async expireExpiredCreditsForWallets(
+    walletIds: string[],
+    logger: EndpointLogger,
+  ): Promise<void> {
+    if (walletIds.length === 0) {
+      return;
+    }
+
+    const now = new Date();
+
+    // Find all expired packs across these wallets
+    const expiredPacks = await db
+      .select()
+      .from(creditPacks)
+      .where(
+        and(
+          inArray(creditPacks.walletId, walletIds),
+          eq(creditPacks.type, CreditPackType.SUBSCRIPTION),
+          not(isNull(creditPacks.expiresAt)),
+          lt(creditPacks.expiresAt, now),
+          not(eq(creditPacks.remaining, 0)), // Only expire packs with remaining credits
+        ),
+      );
+
+    if (expiredPacks.length === 0) {
+      return;
+    }
+
+    logger.info("Auto-expiring credits", {
+      packCount: expiredPacks.length,
+      totalCredits: expiredPacks.reduce((sum, p) => sum + p.remaining, 0),
+    });
+
+    // Expire each pack in a transaction
+    for (const pack of expiredPacks) {
+      try {
+        await withTransaction(logger, async (tx) => {
+          // Re-read pack with lock to prevent race conditions
+          const [lockedPack] = await tx
+            .select()
+            .from(creditPacks)
+            .where(eq(creditPacks.id, pack.id))
+            .for("update")
+            .limit(1);
+
+          if (!lockedPack || lockedPack.remaining <= 0) {
+            return;
+          }
+
+          // Get wallet with lock
+          const [wallet] = await tx
+            .select()
+            .from(creditWallets)
+            .where(eq(creditWallets.id, lockedPack.walletId))
+            .for("update")
+            .limit(1);
+
+          if (!wallet) {
+            return;
+          }
+
+          // Atomic balance update with floor
+          await tx
+            .update(creditWallets)
+            .set({
+              balance: sql`GREATEST(0, ${creditWallets.balance} - ${lockedPack.remaining})`,
+              updatedAt: new Date(),
+            })
+            .where(eq(creditWallets.id, wallet.id));
+
+          // Re-read for accurate balanceAfter
+          const [updated] = await tx
+            .select({ balance: creditWallets.balance })
+            .from(creditWallets)
+            .where(eq(creditWallets.id, wallet.id));
+
+          // Set pack remaining to 0
+          await tx
+            .update(creditPacks)
+            .set({
+              remaining: 0,
+              updatedAt: new Date(),
+            })
+            .where(eq(creditPacks.id, lockedPack.id));
+
+          // Create expiry transaction
+          await tx.insert(creditTransactions).values({
+            walletId: wallet.id,
+            amount: -lockedPack.remaining,
+            balanceAfter: updated?.balance ?? 0,
+            type: CreditTransactionType.EXPIRY,
+            packId: lockedPack.id,
+            freePeriodId: wallet.freePeriodId,
+            metadata: {
+              expiredPackId: lockedPack.id,
+              expiredAmount: lockedPack.remaining,
+              packType: "subscription",
+              originalAmount: lockedPack.originalAmount,
+              expiresAt: lockedPack.expiresAt?.toISOString() || null,
+              expiredAt: now.toISOString(),
+            },
+          });
+
+          logger.debug("Expired credit pack", {
+            packId: pack.id,
+            walletId: wallet.id,
+            amount: pack.remaining,
+            newBalance: updated?.balance ?? 0,
+          });
+        });
+      } catch (error) {
+        logger.error("Failed to expire credit pack", {
+          packId: pack.id,
+          error: parseError(error),
+        });
+        // Continue with other packs even if one fails
+      }
+    }
+
+    // Check for expired grace periods and cancel subscriptions
+    // Get user IDs from wallets to check their subscriptions
+    const userWallets = await db
+      .select({ id: creditWallets.id, userId: creditWallets.userId })
+      .from(creditWallets)
+      .where(
+        and(
+          inArray(creditWallets.id, walletIds),
+          not(isNull(creditWallets.userId)),
+        ),
+      );
+
+    const userIds = userWallets
+      .map((w) => w.userId)
+      .filter((id): id is string => id !== null);
+
+    if (userIds.length > 0) {
+      const GRACE_PERIOD_DAYS = 7;
+
+      // Calculate cutoff date for missed webhooks (7 days ago)
+      const gracePeriodCutoff = new Date(now);
+      gracePeriodCutoff.setDate(
+        gracePeriodCutoff.getDate() - GRACE_PERIOD_DAYS,
+      );
+
+      logger.info("Checking for expired subscriptions", {
+        userIds,
+        userIdsCount: userIds.length,
+        gracePeriodCutoff,
+      });
+
+      // Find subscriptions with expired grace periods OR expired without grace period set (missed webhooks)
+      const expiredSubscriptions = await db
+        .select()
+        .from(subscriptions)
+        .where(
+          and(
+            inArray(subscriptions.userId, userIds),
+            or(
+              // Grace period explicitly set and expired
+              and(
+                eq(subscriptions.status, SubscriptionStatus.PAST_DUE),
+                not(isNull(subscriptions.gracePeriodEndsAt)),
+                lt(subscriptions.gracePeriodEndsAt, now),
+              ),
+              // OR: Period ended more than grace period ago without grace period set (missed webhook case)
+              and(
+                or(
+                  eq(subscriptions.status, SubscriptionStatus.ACTIVE),
+                  eq(subscriptions.status, SubscriptionStatus.PAST_DUE),
+                ),
+                not(isNull(subscriptions.currentPeriodEnd)),
+                isNull(subscriptions.gracePeriodEndsAt),
+                lt(subscriptions.currentPeriodEnd, gracePeriodCutoff),
+              ),
+            ),
+          ),
+        );
+
+      logger.info("Found expired subscriptions", {
+        count: expiredSubscriptions.length,
+        subscriptions: expiredSubscriptions.map((s) => ({
+          id: s.id,
+          userId: s.userId,
+          status: s.status,
+          currentPeriodEnd: s.currentPeriodEnd,
+          gracePeriodEndsAt: s.gracePeriodEndsAt,
+        })),
+      });
+
+      // Cancel expired subscriptions and revoke remaining subscription credits
+      for (const sub of expiredSubscriptions) {
+        try {
+          await db
+            .update(subscriptions)
+            .set({
+              status: SubscriptionStatus.CANCELED,
+              updatedAt: new Date(),
+            })
+            .where(eq(subscriptions.id, sub.id));
+
+          // Revoke any remaining subscription credit packs for this user
+          // (pre-granted credits for the period that payment failed)
+          if (sub.userId) {
+            const userWallet = userWallets.find((w) => w.userId === sub.userId);
+            if (userWallet) {
+              const subPacks = await db
+                .select()
+                .from(creditPacks)
+                .where(
+                  and(
+                    eq(creditPacks.walletId, userWallet.id),
+                    eq(creditPacks.type, CreditPackType.SUBSCRIPTION),
+                  ),
+                );
+
+              let packsRevoked = 0;
+              for (const pack of subPacks) {
+                if (pack.remaining > 0) {
+                  await withTransaction(logger, async (tx) => {
+                    // Lock the pack first to get fresh remaining value
+                    const [lockedPack] = await tx
+                      .select()
+                      .from(creditPacks)
+                      .where(eq(creditPacks.id, pack.id))
+                      .for("update")
+                      .limit(1);
+
+                    if (!lockedPack || lockedPack.remaining <= 0) {
+                      // Pack already consumed or revoked by concurrent operation
+                      if (lockedPack) {
+                        await tx
+                          .delete(creditPacks)
+                          .where(eq(creditPacks.id, pack.id));
+                      }
+                      return;
+                    }
+
+                    const [wallet] = await tx
+                      .select()
+                      .from(creditWallets)
+                      .where(eq(creditWallets.id, lockedPack.walletId))
+                      .for("update")
+                      .limit(1);
+
+                    if (wallet) {
+                      // Atomic balance update with floor
+                      await tx
+                        .update(creditWallets)
+                        .set({
+                          balance: sql`GREATEST(0, ${creditWallets.balance} - ${lockedPack.remaining})`,
+                          updatedAt: new Date(),
+                        })
+                        .where(eq(creditWallets.id, wallet.id));
+
+                      // Re-read for accurate balanceAfter
+                      const [updated] = await tx
+                        .select({ balance: creditWallets.balance })
+                        .from(creditWallets)
+                        .where(eq(creditWallets.id, wallet.id));
+
+                      await tx.insert(creditTransactions).values({
+                        walletId: wallet.id,
+                        amount: -lockedPack.remaining,
+                        balanceAfter: updated?.balance ?? 0,
+                        type: CreditTransactionType.EXPIRY,
+                        packId: lockedPack.id,
+                        freePeriodId: wallet.freePeriodId,
+                        metadata: {
+                          expiredPackId: lockedPack.id,
+                          expiredAmount: lockedPack.remaining,
+                          originalAmount: lockedPack.originalAmount,
+                          reason: "subscription_grace_period_expired",
+                        },
+                      });
+                    }
+
+                    await tx
+                      .delete(creditPacks)
+                      .where(eq(creditPacks.id, lockedPack.id));
+                  });
+                  packsRevoked++;
+                }
+                // Packs with remaining=0 (fully consumed) are left intact for audit trail
+              }
+
+              logger.info("Revoked subscription credits after grace period", {
+                userId: sub.userId,
+                packsRevoked,
+              });
+            }
+          }
+
+          logger.info("Auto-canceled subscription after grace period", {
+            subscriptionId: sub.id,
+            userId: sub.userId,
+            gracePeriodEndsAt: sub.gracePeriodEndsAt,
+            currentPeriodEnd: sub.currentPeriodEnd,
+            reason: sub.gracePeriodEndsAt
+              ? "grace_period_expired"
+              : "missed_webhook_period_expired",
+          });
+        } catch (error) {
+          logger.error("Failed to cancel subscription after grace period", {
+            subscriptionId: sub.id,
+            error: parseError(error),
+          });
+        }
+      }
+    }
+  }
+
+  /**
+   * Calculate balance across all wallets in pool
+   * Enforces pool limit: max 20 free credits available per period
+   * Refetches wallets to get current balances after any deductions
+   * AUTOMATIC EXPIRATION: Expires old credits before calculating balance
+   */
+  private static async calculatePoolBalance(
+    pool: CreditPool,
+    logger: EndpointLogger,
+  ): Promise<CreditsGetResponseOutput> {
+    // Refetch all wallets to get current balances
+    const walletIds = [
+      pool.userWallet?.id,
+      ...pool.leadWallets.map((w) => w.id),
+    ].filter((id): id is string => id !== undefined);
+
+    // AUTOMATIC EXPIRATION: Expire old credits before calculating balance
+    await CreditRepository.expireExpiredCreditsForWallets(walletIds, logger);
+
+    const currentWallets =
+      walletIds.length > 0
+        ? await db
+            .select()
+            .from(creditWallets)
+            .where(inArray(creditWallets.id, walletIds))
+        : [];
+
+    let totalFreeInWallets = 0;
+    let totalPaid = 0;
+    let totalExpiring = 0;
+    let totalPermanent = 0;
+    let totalEarned = 0;
+    let packCapacity = 0;
+    let earliestExpiry: Date | null = null;
+
+    const now = new Date();
+
+    for (const wallet of currentWallets) {
+      if (wallet.leadId !== null) {
+        totalFreeInWallets += wallet.freeCreditsRemaining;
+      }
+
+      totalPaid += wallet.balance;
+
+      const packs = await db
+        .select()
+        .from(creditPacks)
+        .where(
+          and(
+            eq(creditPacks.walletId, wallet.id),
+            or(isNull(creditPacks.expiresAt), gte(creditPacks.expiresAt, now)),
+          ),
+        );
+
+      for (const pack of packs) {
+        packCapacity += pack.originalAmount;
+        if (pack.type === CreditPackType.SUBSCRIPTION && pack.expiresAt) {
+          totalExpiring += pack.remaining;
+          if (!earliestExpiry || pack.expiresAt < earliestExpiry) {
+            earliestExpiry = pack.expiresAt;
+          }
+        } else if (pack.type === CreditPackType.EARNED) {
+          totalEarned += pack.remaining;
+        } else {
+          totalPermanent += pack.remaining;
+        }
+      }
+    }
+
+    // Calculate how many free credits have been spent this period
+    // Use the ACTUAL period ID from CURRENT wallets (not stale pool data)
+    const leadWallets = currentWallets.filter((w) => w.leadId !== null);
+    let freeCreditsSpentThisPeriod = 0;
+
+    if (leadWallets.length > 0) {
+      // Use the current calendar period - all lead wallets in a pool share the
+      // same month after ensureMonthlyFreeCreditsForPool advances them together.
+      const activePeriodId = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
+
+      const leadWalletIds = leadWallets.map((w) => w.id);
+
+      // Count ALL free-credit USAGE in this period across all lead wallets.
+      // Do NOT filter by latestGrant cutoff - after a pool merge, each lead has
+      // its own FREE_GRANT timestamp and filtering would miss the older lead's spending.
+      const usageTransactions = await db
+        .select()
+        .from(creditTransactions)
+        .where(
+          and(
+            inArray(creditTransactions.walletId, leadWalletIds),
+            eq(creditTransactions.freePeriodId, activePeriodId),
+            eq(creditTransactions.type, CreditTransactionType.USAGE),
+          ),
+        );
+
+      freeCreditsSpentThisPeriod = usageTransactions.reduce((sum, t) => {
+        const metadata = t.metadata;
+        return (
+          sum +
+          ("freeCreditsUsed" in metadata ? metadata?.freeCreditsUsed || 0 : 0)
+        );
+      }, 0);
+    }
+
+    // Enforce pool limit: max 20 free credits can be spent per period
+    const freeCreditsAvailable = Math.max(
+      0,
+      Math.min(
+        totalFreeInWallets,
+        FREE_CREDIT_POOL - freeCreditsSpentThisPeriod,
+      ),
+    );
+
+    return {
+      total: freeCreditsAvailable + totalPaid,
+      free: freeCreditsAvailable,
+      expiring: totalExpiring,
+      permanent: totalPermanent,
+      earned: totalEarned,
+      expiresAt: earliestExpiry ?? null,
+      capacity: packCapacity + FREE_CREDIT_POOL,
+    };
+  }
+
+  /**
+   * Get or create wallet for a user
+   * Per spec: User wallet gets created with 0 free credits (not 20)
+   * Free credits come from lead wallets during redistribution
+   * ATOMIC: Wallet creation wrapped in database transaction
+   */
+  private static async getOrCreateUserWallet(
+    userId: string,
+    logger: EndpointLogger,
+    t: CreditsT,
+  ): Promise<ResponseType<CreditWallet>> {
+    const [existingWallet] = await db
+      .select()
+      .from(creditWallets)
+      .where(eq(creditWallets.userId, userId))
+      .limit(1);
+
+    if (existingWallet) {
+      // CRITICAL: Enforce that user wallets NEVER have free credits
+      // If existing wallet has free credits, reset to 0 (data migration/fix)
+      if (existingWallet.freeCreditsRemaining > 0) {
+        logger.warn("User wallet has free credits - resetting to 0", {
+          userId,
+          walletId: existingWallet.id,
+          freeCreditsRemaining: existingWallet.freeCreditsRemaining,
+        });
+        const [updated] = await db
+          .update(creditWallets)
+          .set({ freeCreditsRemaining: 0 })
+          .where(eq(creditWallets.id, existingWallet.id))
+          .returning();
+
+        if (updated) {
+          return success(updated);
+        }
+      }
+
+      // Backfill freePeriodId if it's null (for existing wallets)
+      if (!existingWallet.freePeriodId && existingWallet.freePeriodStart) {
+        const periodId = `${existingWallet.freePeriodStart.getFullYear()}-${String(existingWallet.freePeriodStart.getMonth() + 1).padStart(2, "0")}`;
+        const [updated] = await db
+          .update(creditWallets)
+          .set({ freePeriodId: periodId })
+          .where(eq(creditWallets.id, existingWallet.id))
+          .returning();
+
+        if (updated) {
+          logger.debug("Backfilled freePeriodId for user wallet", {
+            walletId: existingWallet.id,
+            periodId,
+          });
+          return success(updated);
+        }
+      }
+      return success(existingWallet);
+    }
+
+    // Create new wallet for user with 0 free credits (per spec)
+    // No FREE_GRANT transaction - user gets 0 initial free credits
+    const initialCredits = 0;
+    const now = new Date();
+    const periodId = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
+
+    try {
+      const newWallet = await withTransaction(logger, async (tx) => {
+        const [wallet] = await tx
+          .insert(creditWallets)
+          .values({
+            userId,
+            balance: 0,
+            freeCreditsRemaining: initialCredits,
+            freePeriodStart: now,
+            freePeriodId: periodId,
+          })
+          .onConflictDoNothing() // Handle race condition
+          .returning();
+
+        if (wallet) {
+          // CRITICAL: User wallets ALWAYS have 0 free credits
+          // Free credits can ONLY exist in lead wallets
+          // User wallets contain ONLY paid credits from purchases
+
+          logger.debug("Created new user wallet", {
+            userId,
+            walletId: wallet.id,
+            initialCredits: 0,
+            periodId,
+          });
+        }
+
+        return wallet;
+      });
+
+      if (newWallet) {
+        return success(newWallet);
+      }
+    } catch (error) {
+      logger.warn(
+        "Wallet creation transaction failed, checking for race condition",
+        {
+          userId,
+          error: parseError(error),
+        },
+      );
+    }
+
+    // Race condition: another process created it, fetch it
+    const [wallet] = await db
+      .select()
+      .from(creditWallets)
+      .where(eq(creditWallets.userId, userId))
+      .limit(1);
+
+    if (!wallet) {
+      logger.error("Failed to retrieve user wallet after creation attempt", {
+        userId,
+      });
+      return fail({
+        errorType: ErrorResponseTypes.EXTERNAL_SERVICE_ERROR,
+        message: t("errors.walletCreationFailed"),
+      });
+    }
+
+    return success(wallet);
+  }
+
+  /**
+   * Get or create wallet for a lead
+   * ATOMIC: Wallet creation and FREE_GRANT transaction are wrapped in database transaction
+   * NEW ARCHITECTURE: Always grants 20 free credits when creating new lead wallet
+   *
+   * @param leadId - The lead ID to get/create wallet for
+   * @param logger - Logger instance
+   */
+  private static async getOrCreateLeadWallet(
+    leadId: string,
+    logger: EndpointLogger,
+    t: CreditsT,
+    locale: CountryLanguage,
+  ): Promise<ResponseType<CreditWallet>> {
+    const [existingWallet] = await db
+      .select()
+      .from(creditWallets)
+      .where(eq(creditWallets.leadId, leadId))
+      .limit(1);
+
+    if (existingWallet) {
+      // Backfill freePeriodId if it's null (for existing wallets)
+      if (!existingWallet.freePeriodId && existingWallet.freePeriodStart) {
+        const periodId = `${existingWallet.freePeriodStart.getFullYear()}-${String(existingWallet.freePeriodStart.getMonth() + 1).padStart(2, "0")}`;
+        const [updated] = await db
+          .update(creditWallets)
+          .set({ freePeriodId: periodId })
+          .where(eq(creditWallets.id, existingWallet.id))
+          .returning();
+
+        if (updated) {
+          logger.debug("Backfilled freePeriodId for lead wallet", {
+            walletId: existingWallet.id,
+            periodId,
+          });
+          return success(updated);
+        }
+      }
+      return success(existingWallet);
+    }
+
+    // Create new wallet for lead - ATOMIC operation
+    // Grant free credits only if the lead's pool doesn't already have them
+    const now = new Date();
+    const periodId = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
+
+    // Check if connected leads already have free credits in this period
+    const connectedLeadIds = await CreditRepository.findConnectedLeads(leadId);
+    const existingPoolWallets =
+      connectedLeadIds.length > 1
+        ? await db
+            .select()
+            .from(creditWallets)
+            .where(inArray(creditWallets.leadId, connectedLeadIds))
+        : [];
+    const poolFreeCredits = existingPoolWallets.reduce(
+      (sum, w) => sum + (w.freeCreditsRemaining ?? 0),
+      0,
+    );
+    const initialCredits =
+      poolFreeCredits >= FREE_CREDIT_POOL
+        ? 0
+        : Math.min(
+            CreditRepository.getInitialFreeCredits(locale),
+            FREE_CREDIT_POOL - poolFreeCredits,
+          );
+
+    try {
+      const newWallet = await withTransaction(logger, async (tx) => {
+        const [wallet] = await tx
+          .insert(creditWallets)
+          .values({
+            leadId,
+            balance: 0,
+            freeCreditsRemaining: initialCredits,
+            freePeriodStart: now,
+            freePeriodId: periodId,
+          })
+          .onConflictDoNothing() // Handle race condition with UNIQUE constraint
+          .returning();
+
+        if (wallet) {
+          if (initialCredits > 0) {
+            // Create FREE_GRANT transaction atomically with wallet
+            await tx.insert(creditTransactions).values({
+              walletId: wallet.id,
+              amount: initialCredits,
+              balanceAfter: 0, // Pack balance is 0, free credits are separate
+              type: CreditTransactionType.FREE_GRANT,
+              freePeriodId: periodId,
+              metadata: {
+                reason: "initial_grant",
+                freeCreditsRemaining: initialCredits,
+              },
+            });
+          }
+
+          logger.debug("Created new lead wallet", {
+            leadId,
+            walletId: wallet.id,
+            initialCredits,
+            poolFreeCredits,
+            periodId,
+          });
+        }
+
+        return wallet;
+      });
+
+      if (newWallet) {
+        return success(newWallet);
+      }
+    } catch (error) {
+      logger.warn(
+        "Wallet creation transaction failed, checking for race condition",
+        {
+          leadId,
+          error: parseError(error),
+        },
+      );
+    }
+
+    // Race condition: another process created it, fetch it
+    const [wallet] = await db
+      .select()
+      .from(creditWallets)
+      .where(eq(creditWallets.leadId, leadId))
+      .limit(1);
+
+    if (!wallet) {
+      logger.error("Failed to retrieve lead wallet after creation attempt", {
+        leadId,
+      });
+      return fail({
+        errorType: ErrorResponseTypes.EXTERNAL_SERVICE_ERROR,
+        message: t("errors.walletCreationFailed"),
+      });
+    }
+
+    return success(wallet);
+  }
+
+  /**
+   * Check and reset monthly free credits for entire pool (pool-aware)
+   * Per spec: "When any wallet in pool hits new month: Reset entire pool to 20 total free credits"
+   *
+   * CRITICAL: Only reset when moving to a NEW period (future month), not when syncing old periods
+   * This prevents resetting credits that were already spent in the current period
+   */
+  private static async ensureMonthlyFreeCreditsForPool(
+    pool: CreditPool,
+    logger: EndpointLogger,
+    locale: CountryLanguage,
+  ): Promise<void> {
+    const now = new Date();
+
+    const allWallets = [pool.userWallet, ...pool.leadWallets].filter(
+      (w): w is CreditWallet => w !== null,
+    );
+
+    if (allWallets.length === 0) {
+      return;
+    }
+
+    // CRITICAL: Free credits can ONLY exist in lead wallets, NEVER in user wallets
+    const leadWallets = allWallets.filter((w) => w.leadId !== null);
+    if (leadWallets.length === 0) {
+      // No lead wallets - this shouldn't happen, but handle gracefully
+      logger.warn("No lead wallets found in pool during monthly reset", {
+        poolId: pool.poolId,
+        poolType: pool.poolType,
+      });
+      return;
+    }
+
+    // CRITICAL: Always use the OLDEST lead wallet's period as the canonical period for the pool
+    // When leads get linked, we maintain the oldest period going forward
+    const oldestLeadWallet = leadWallets.reduce((oldest, current) =>
+      current.freePeriodStart < oldest.freePeriodStart ? current : oldest,
+    );
+
+    // Use the oldest wallet's period as the pool's current period
+    const oldestPeriodDate = new Date(oldestLeadWallet.freePeriodStart);
+    const oldestPeriodMonth = oldestPeriodDate.getMonth();
+    const oldestPeriodYear = oldestPeriodDate.getFullYear();
+    const currentMonth = now.getMonth();
+    const currentYear = now.getFullYear();
+
+    // Check if the oldest wallet's period needs to advance
+    const isNewMonth =
+      currentYear > oldestPeriodYear ||
+      (currentYear === oldestPeriodYear && currentMonth > oldestPeriodMonth);
+
+    if (!isNewMonth) {
+      // Still in same month as oldest wallet - no reset needed
+      // Do NOT update freePeriodId - it must stay consistent with existing transactions
+      return;
+    }
+
+    // Jump directly to current month (not just +1) to handle multi-month gaps
+    const newPeriodId = `${currentYear}-${String(currentMonth + 1).padStart(2, "0")}`;
+
+    logger.info("Pool needs monthly free credits reset", {
+      poolId: pool.poolId,
+      oldestWalletPeriod: oldestLeadWallet.freePeriodId,
+      newPeriodId,
+      oldestPeriodDate: oldestPeriodDate.toISOString(),
+      daysSinceOldestPeriod: Math.floor(
+        (now.getTime() - oldestPeriodDate.getTime()) / (1000 * 60 * 60 * 24),
+      ),
+      walletCount: allWallets.length,
+      resetTime: now.toISOString(),
+    });
+
+    const totalFreeCreditsInPool = leadWallets.reduce(
+      (sum, w) => sum + w.freeCreditsRemaining,
+      0,
+    );
+
+    const maxFreeCreditsPerPool = productsRepository.getProduct(
+      ProductIds.FREE_TIER,
+      locale,
+    ).credits;
+
+    await withTransaction(logger, async (tx) => {
+      // Lock the oldest wallet first and re-check if period was already advanced
+      // This prevents TOCTOU double-grants when concurrent requests both see isNewMonth=true
+      const [lockedOldest] = await tx
+        .select({ freePeriodId: creditWallets.freePeriodId })
+        .from(creditWallets)
+        .where(eq(creditWallets.id, oldestLeadWallet.id))
+        .for("update")
+        .limit(1);
+
+      if (lockedOldest && lockedOldest.freePeriodId === newPeriodId) {
+        logger.debug("Monthly reset already completed by concurrent request", {
+          poolId: pool.poolId,
+          freePeriodId: lockedOldest.freePeriodId,
+          newPeriodId,
+        });
+        return;
+      }
+
+      // CRITICAL: ALWAYS reset to exactly 20 credits when entering new period
+      // This ensures fresh credits each month, regardless of leftover from previous period
+
+      // Reset all lead wallets to 0 first
+      // CRITICAL: Set freePeriodStart to NOW (when reset happens), not to calculated period date
+      // This ensures we only count transactions that happen AFTER this reset
+      for (const wallet of leadWallets) {
+        await tx
+          .update(creditWallets)
+          .set({
+            freeCreditsRemaining: 0,
+            freePeriodStart: now,
+            freePeriodId: newPeriodId,
+            updatedAt: now,
+          })
+          .where(eq(creditWallets.id, wallet.id));
+      }
+
+      // Grant all 20 credits to the oldest lead wallet
+      await tx
+        .update(creditWallets)
+        .set({
+          freeCreditsRemaining: maxFreeCreditsPerPool,
+          updatedAt: now,
+        })
+        .where(eq(creditWallets.id, oldestLeadWallet.id));
+
+      // Calculate total pool balance (paid credits from all wallets + new free credits)
+      const totalPaidBalance = allWallets.reduce(
+        (sum, w) => sum + w.balance,
+        0,
+      );
+      const totalBalanceAfterGrant = totalPaidBalance + maxFreeCreditsPerPool;
+
+      // Create FREE_GRANT transaction
+      await tx.insert(creditTransactions).values({
+        walletId: oldestLeadWallet.id,
+        amount: maxFreeCreditsPerPool,
+        balanceAfter: totalBalanceAfterGrant,
+        type: CreditTransactionType.FREE_GRANT,
+        freePeriodId: newPeriodId,
+        metadata: {
+          reason: "monthly_reset",
+          freeCreditsRemaining: maxFreeCreditsPerPool,
+          totalPoolFreeCredits: maxFreeCreditsPerPool,
+        },
+      });
+
+      logger.debug("Pool monthly free credits reset complete", {
+        poolId: pool.poolId,
+        oldestWalletId: oldestLeadWallet.id,
+        totalWallets: allWallets.length,
+        previousTotal: totalFreeCreditsInPool,
+        newTotal: maxFreeCreditsPerPool,
+        excessCreditsRemoved: totalFreeCreditsInPool > maxFreeCreditsPerPool,
+      });
+
+      // Update period for user wallet (no free credits in user wallet)
+      if (pool.userWallet) {
+        await tx
+          .update(creditWallets)
+          .set({
+            freePeriodStart: now,
+            freePeriodId: newPeriodId,
+            updatedAt: now,
+          })
+          .where(eq(creditWallets.id, pool.userWallet.id));
+      }
+    });
+  }
+
+  /**
+   * Get balance for identifier
+   */
+  static async getBalance(
+    user: JwtPayloadType,
+    logger: EndpointLogger,
+    t: CreditsT,
+    // oxlint-disable-next-line no-unused-vars -- locale is unused on server, but required on native
+    locale: CountryLanguage,
+  ): Promise<ResponseType<CreditsGetResponseOutput>> {
+    try {
+      // Side effects first: ensure wallets exist + monthly reset
+      let poolResult: ResponseType<CreditPool>;
+
+      if (!user.isPublic) {
+        poolResult = await CreditRepository.getUserPool(
+          user.id,
+          logger,
+          t,
+          locale,
+        );
+      } else if (user.leadId) {
+        poolResult = await CreditRepository.getLeadPool(
+          user.leadId,
+          logger,
+          t,
+          locale,
+        );
+      } else {
+        return fail({
+          message: t("errors.invalidIdentifier"),
+          errorType: ErrorResponseTypes.BAD_REQUEST,
+        });
+      }
+
+      if (!poolResult.success) {
+        return poolResult;
+      }
+
+      // Monthly free credit reset (side effect - must happen before balance read)
+      await CreditRepository.ensureMonthlyFreeCreditsForPool(
+        poolResult.data,
+        logger,
+        locale,
+      );
+
+      // Atomic balance calc: expiry + aggregation in one PG call
+      const result = await getPoolBalance.call(
+        {
+          p_user_id: user.isPublic ? null : user.id,
+          p_lead_id: user.leadId ?? null,
+        },
+        logger,
+      );
+
+      return success({
+        total: result.total,
+        free: result.free,
+        expiring: result.expiring,
+        permanent: result.permanent,
+        earned: result.earned,
+        expiresAt: result.expires_at ? new Date(result.expires_at) : null,
+        capacity: result.capacity,
+      });
+    } catch (error) {
+      logger.error("Failed to get balance", parseError(error), {
+        ...user,
+      });
+      return fail({
+        message: t("errors.getBalanceFailed"),
+        errorType: ErrorResponseTypes.INTERNAL_ERROR,
+      });
+    }
+  }
+
+  /**
+   * Get lead's credit balance (pool-based)
+   * Sums all wallets in the lead's pool
+   */
+  static async getLeadBalance(
+    leadId: string,
+    logger: EndpointLogger,
+    t: CreditsT,
+    locale: CountryLanguage,
+  ): Promise<ResponseType<number>> {
+    try {
+      // Side effects: ensure wallets exist + monthly reset
+      const poolResult = await CreditRepository.getLeadPool(
+        leadId,
+        logger,
+        t,
+        locale,
+      );
+      if (!poolResult.success) {
+        return poolResult;
+      }
+
+      await CreditRepository.ensureMonthlyFreeCreditsForPool(
+        poolResult.data,
+        logger,
+        locale,
+      );
+
+      // Atomic balance calc in one PG call
+      const result = await getPoolBalance.call(
+        { p_user_id: null, p_lead_id: leadId },
+        logger,
+      );
+      return success(result.total);
+    } catch (error) {
+      logger.error("Failed to get lead balance", parseError(error), { leadId });
+      return fail({
+        message: t("errors.getLeadBalanceFailed"),
+        errorType: ErrorResponseTypes.INTERNAL_ERROR,
+      });
+    }
+  }
+
+  /**
+   * Get credit balance for user by summing all wallets in their pool
+   */
+  static async getCreditBalanceForUser(
+    user: JwtPayloadType,
+    // oxlint-disable-next-line no-unused-vars -- locale is unused on server, but required on native
+    locale: CountryLanguage,
+    logger: EndpointLogger,
+    t: CreditsT,
+  ): Promise<ResponseType<CreditsGetResponseOutput>> {
+    try {
+      // Side effects first: ensure wallets exist + monthly reset
+      let poolResult: ResponseType<CreditPool>;
+      if (user.isPublic) {
+        poolResult = await CreditRepository.getLeadPoolOnly(
+          user.leadId,
+          logger,
+          t,
+          locale,
+        );
+      } else {
+        poolResult = await CreditRepository.getUserPool(
+          user.id,
+          logger,
+          t,
+          locale,
+        );
+      }
+
+      if (!poolResult.success) {
+        return poolResult;
+      }
+
+      // Monthly free credit reset (side effect)
+      await CreditRepository.ensureMonthlyFreeCreditsForPool(
+        poolResult.data,
+        logger,
+        locale,
+      );
+
+      // Atomic balance calc: expiry + aggregation in one PG call
+      const result = await getPoolBalance.call(
+        {
+          p_user_id: user.isPublic ? null : user.id,
+          p_lead_id: user.isPublic ? user.leadId : null,
+        },
+        logger,
+      );
+
+      return success({
+        total: result.total,
+        free: result.free,
+        expiring: result.expiring,
+        permanent: result.permanent,
+        earned: result.earned,
+        expiresAt: result.expires_at ? new Date(result.expires_at) : null,
+        capacity: result.capacity,
+      });
+    } catch (error) {
+      logger.error("Failed to get user balance", parseError(error), {
+        userId: user.isPublic ? undefined : user.id,
+        leadId: user.leadId,
+      });
+      return fail({
+        message: t("errors.getBalanceFailed"),
+        errorType: ErrorResponseTypes.INTERNAL_ERROR,
+      });
+    }
+  }
+
+  /**
+   * Get or create lead by IP address
+   * Pool-based: Returns total credits across lead's pool
+   */
+  static async getOrCreateLeadByIp(
+    ipAddress: string,
+    locale: CountryLanguage,
+    logger: EndpointLogger,
+    t: CreditsT,
+  ): Promise<ResponseType<GetOrCreateLeadByIpResult>> {
+    try {
+      // Check if lead exists for this IP
+      const [existingLead] = await db
+        .select()
+        .from(leads)
+        .where(eq(leads.ipAddress, ipAddress))
+        .limit(1);
+
+      if (existingLead) {
+        // Get pool for this lead
+        const poolResult = await CreditRepository.getLeadPool(
+          existingLead.id,
+          logger,
+          t,
+          locale,
+        );
+        if (!poolResult.success) {
+          return poolResult;
+        }
+
+        // Ensure monthly credits are current for pool
+        await CreditRepository.ensureMonthlyFreeCreditsForPool(
+          poolResult.data,
+          logger,
+          locale,
+        );
+
+        // Calculate total credits across pool
+        const balance = await CreditRepository.calculatePoolBalance(
+          poolResult.data,
+          logger,
+        );
+
+        return success({
+          leadId: existingLead.id,
+          credits: balance.total,
+        });
+      }
+
+      // Create new lead with IP
+      const { language, country } = getLanguageAndCountryFromLocale(locale);
+
+      const [newLead] = await db
+        .insert(leads)
+        .values({
+          ipAddress,
+          businessName: "",
+          country,
+          language,
+          status: LeadStatus.WEBSITE_USER,
+          source: LeadSource.WEBSITE,
+        })
+        .returning();
+
+      // Create wallet for new lead
+      const walletResult = await CreditRepository.getOrCreateLeadWallet(
+        newLead.id,
+        logger,
+        t,
+        locale,
+      );
+      if (!walletResult.success) {
+        return walletResult;
+      }
+
+      // New lead has just one wallet, so credits = wallet balance
+      const credits =
+        walletResult.data.freeCreditsRemaining + walletResult.data.balance;
+
+      logger.debug("Created new lead with wallet", {
+        leadId: newLead.id,
+        ipAddress,
+        credits,
+      });
+
+      return success({
+        leadId: newLead.id,
+        credits,
+      });
+    } catch (error) {
+      logger.error("Failed to get or create lead by IP", parseError(error), {
+        ipAddress,
+      });
+      return fail({
+        message: t("errors.getOrCreateLeadFailed"),
+        errorType: ErrorResponseTypes.INTERNAL_ERROR,
+      });
+    }
+  }
+
+  /**
+   * Add credits to identifier
+   * Validates input and creates typed transaction metadata
+   */
+  static async addCredits(
+    identifier: CreditIdentifier,
+    amount: number,
+    type: "subscription" | "permanent" | "bonus",
+    logger: EndpointLogger,
+    t: CreditsT,
+    locale: CountryLanguage,
+  ): Promise<ResponseType<void>> {
+    // Input validation
+    if (amount <= 0) {
+      return fail({
+        message: t("errors.invalidAmount"),
+        errorType: ErrorResponseTypes.BAD_REQUEST,
+      });
+    }
+
+    if (!identifier.userId && !identifier.leadId) {
+      return fail({
+        message: t("errors.invalidIdentifier"),
+        errorType: ErrorResponseTypes.BAD_REQUEST,
+      });
+    }
+
+    try {
+      let walletResult: ResponseType<CreditWallet>;
+
+      if (identifier.userId) {
+        // Add to user wallet (credits are pooled across user + linked leads)
+        walletResult = await CreditRepository.getOrCreateUserWallet(
+          identifier.userId,
+          logger,
+          t,
+        );
+      } else {
+        // Check if this lead is linked to a user
+        const [leadLink] = await db
+          .select()
+          .from(userLeadLinks)
+          .where(eq(userLeadLinks.leadId, identifier.leadId!))
+          .limit(1);
+
+        if (leadLink) {
+          // Lead is linked to a user - add to user wallet
+          logger.debug("Lead is linked to user, adding to user wallet", {
+            leadId: identifier.leadId,
+            userId: leadLink.userId,
+          });
+          walletResult = await CreditRepository.getOrCreateUserWallet(
+            leadLink.userId,
+            logger,
+            t,
+          );
+        } else {
+          // Lead is not linked - use lead wallet
+          walletResult = await CreditRepository.getOrCreateLeadWallet(
+            identifier.leadId!,
+            logger,
+            t,
+            locale,
+          );
+        }
+      }
+
+      if (!walletResult.success) {
+        return walletResult;
+      }
+
+      const wallet = walletResult.data;
+
+      // Determine pack type and expiration
+      let packType: CreditPackTypeValue;
+      let expiresAt: Date | null = null;
+
+      if (type === "subscription") {
+        packType = CreditPackType.SUBSCRIPTION;
+        // Subscription credits expire in 30 days
+        expiresAt = new Date();
+        expiresAt.setDate(expiresAt.getDate() + 30);
+      } else if (type === "permanent") {
+        packType = CreditPackType.PERMANENT;
+      } else {
+        packType = CreditPackType.BONUS;
+      }
+
+      // Atomic: insert pack, increment balance, create transaction in one transaction
+      await withTransaction(logger, async (tx) => {
+        const [newPack] = await tx
+          .insert(creditPacks)
+          .values({
+            walletId: wallet.id,
+            originalAmount: amount,
+            remaining: amount,
+            type: packType,
+            expiresAt,
+            source: type,
+            metadata: {},
+          })
+          .returning();
+
+        // Atomic SQL increment - prevents lost updates from concurrent writes
+        const [updated] = await tx
+          .update(creditWallets)
+          .set({
+            balance: sql`${creditWallets.balance} + ${amount}`,
+            updatedAt: new Date(),
+          })
+          .where(eq(creditWallets.id, wallet.id))
+          .returning({ balance: creditWallets.balance });
+
+        const transactionMetadata =
+          packType === CreditPackType.SUBSCRIPTION
+            ? {
+                subscriptionId: `system_add_${Date.now()}`,
+                periodStart: new Date().toISOString(),
+                periodEnd: expiresAt?.toISOString(),
+              }
+            : { packQuantity: 1 };
+
+        await tx.insert(creditTransactions).values({
+          walletId: wallet.id,
+          amount,
+          balanceAfter: updated.balance,
+          type:
+            packType === CreditPackType.SUBSCRIPTION
+              ? CreditTransactionType.SUBSCRIPTION
+              : CreditTransactionType.PURCHASE,
+          packId: newPack.id,
+          freePeriodId: wallet.freePeriodId,
+          metadata: transactionMetadata,
+        });
+      });
+
+      logger.info("Credits added", {
+        walletId: wallet.id,
+        amount,
+        packType,
+        expiresAt,
+      });
+
+      return success();
+    } catch (error) {
+      logger.error("Failed to add credits", parseError(error), {
+        ...identifier,
+        amount,
+        type,
+      });
+      return fail({
+        message: t("errors.addCreditsFailed"),
+        errorType: ErrorResponseTypes.INTERNAL_ERROR,
+      });
+    }
+  }
+
+  /**
+   * Add credits to user account (specific method)
+   * Optional sessionId for idempotency checking
+   */
+  static async addUserCredits(
+    userId: string,
+    amount: number,
+    type: "subscription" | "permanent" | "free",
+    logger: EndpointLogger,
+    t: CreditsT,
+    expiresAt?: Date,
+    sessionId?: string,
+  ): Promise<ResponseType<void>> {
+    try {
+      // Add to user wallet (credits are pooled across user + linked leads)
+      const walletResult = await CreditRepository.getOrCreateUserWallet(
+        userId,
+        logger,
+        t,
+      );
+      if (!walletResult.success) {
+        return walletResult;
+      }
+
+      const wallet = walletResult.data;
+
+      let packType: CreditPackTypeValue;
+      let finalExpiresAt: Date | null = null;
+
+      if (type === "subscription") {
+        packType = CreditPackType.SUBSCRIPTION;
+        finalExpiresAt =
+          expiresAt ?? new Date(Date.now() + 30 * 24 * 60 * 60 * 1000);
+      } else if (type === "permanent") {
+        packType = CreditPackType.PERMANENT;
+      } else {
+        packType = CreditPackType.BONUS;
+      }
+
+      // Atomic: insert pack, increment balance, create transaction in one transaction
+      await withTransaction(logger, async (tx) => {
+        // Internal idempotency guard: if sessionId is provided, check for existing pack
+        // inside the transaction to prevent TOCTOU races from concurrent webhooks
+        if (sessionId) {
+          const [existing] = await tx
+            .select({ id: creditPacks.id })
+            .from(creditPacks)
+            .where(sql`${creditPacks.metadata}->>'sessionId' = ${sessionId}`)
+            .limit(1);
+
+          if (existing) {
+            logger.info("Idempotency: credit pack already exists for session", {
+              sessionId,
+              existingPackId: existing.id,
+              userId,
+            });
+            return;
+          }
+        }
+
+        const [newPack] = await tx
+          .insert(creditPacks)
+          .values({
+            walletId: wallet.id,
+            originalAmount: amount,
+            remaining: amount,
+            type: packType,
+            expiresAt: finalExpiresAt,
+            source: `${type}_purchase`,
+            metadata: sessionId ? { sessionId } : {},
+          })
+          .returning();
+
+        // Atomic SQL increment - prevents lost updates from concurrent writes
+        const [updated] = await tx
+          .update(creditWallets)
+          .set({
+            balance: sql`${creditWallets.balance} + ${amount}`,
+            updatedAt: new Date(),
+          })
+          .where(eq(creditWallets.id, wallet.id))
+          .returning({ balance: creditWallets.balance });
+
+        const purchaseMetadata = sessionId
+          ? { sessionId, packQuantity: 1, totalPaid: 0, currency: "USD" }
+          : { packQuantity: 1 };
+
+        await tx.insert(creditTransactions).values({
+          walletId: wallet.id,
+          amount,
+          balanceAfter: updated.balance,
+          type:
+            type === "subscription"
+              ? CreditTransactionType.SUBSCRIPTION
+              : type === "free"
+                ? CreditTransactionType.FREE_GRANT
+                : CreditTransactionType.PURCHASE,
+          packId: newPack.id,
+          freePeriodId: wallet.freePeriodId,
+          metadata: purchaseMetadata,
+        });
+      });
+
+      return success();
+    } catch (error) {
+      logger.error("Failed to add user credits", parseError(error), {
+        userId,
+        amount,
+        type,
+      });
+      return fail({
+        message: t("errors.addCreditsFailed"),
+        errorType: ErrorResponseTypes.INTERNAL_ERROR,
+      });
+    }
+  }
+
+  /**
+   * Deduct credits with priority: free credits → expiring paid credits → permanent paid credits
+   * Max 20 free credits can be spent per pool per period
+   * Uses database transaction with row locking to prevent race conditions
+   */
+  private static async deductCredits(
+    identifier: CreditIdentifier,
+    amount: number,
+    modelId:
+      | ChatModelId
+      | ImageVisionModelId
+      | VideoVisionModelId
+      | AudioVisionModelId
+      | undefined,
+    feature: string | undefined,
+    messageId: string,
+    logger: EndpointLogger,
+    t: CreditsT,
+    locale: CountryLanguage,
+    allowPartial = false, //  allow deducting less than requested
+  ): Promise<ResponseType<DeductCreditsResult>> {
+    // Round amount to 6 decimal places to avoid floating point precision artifacts
+    const roundedAmount = Math.round(amount * 1_000_000) / 1_000_000;
+
+    // Input validation
+    if (roundedAmount <= 0) {
+      return fail({
+        message: t("errors.invalidAmount"),
+        errorType: ErrorResponseTypes.BAD_REQUEST,
+      });
+    }
+
+    if (!identifier.userId && !identifier.leadId) {
+      return fail({
+        message: t("errors.invalidIdentifier"),
+        errorType: ErrorResponseTypes.BAD_REQUEST,
+      });
+    }
+
+    // Use rounded amount for all further calculations
+    amount = roundedAmount;
+
+    try {
+      // Get pool for this identifier
+      let poolResult: ResponseType<CreditPool>;
+      let currentLeadId: string | undefined;
+
+      if (identifier.userId) {
+        poolResult = await CreditRepository.getUserPool(
+          identifier.userId,
+          logger,
+          t,
+          locale,
+        );
+        // For authenticated users, we need to know which lead is current
+        // Get the leadId from identifier or fetch primary lead
+        currentLeadId = identifier.leadId;
+        if (!currentLeadId) {
+          const [userLeadLink] = await db
+            .select({ leadId: userLeadLinks.leadId })
+            .from(userLeadLinks)
+            .where(eq(userLeadLinks.userId, identifier.userId))
+            .limit(1);
+          currentLeadId = userLeadLink?.leadId;
+        }
+      } else {
+        poolResult = await CreditRepository.getLeadPool(
+          identifier.leadId!,
+          logger,
+          t,
+          locale,
+        );
+        currentLeadId = identifier.leadId;
+      }
+
+      if (!poolResult.success) {
+        return poolResult;
+      }
+
+      let pool = poolResult.data;
+
+      // For authenticated users: ensure the current session's lead wallet is included
+      // in the pool even if the lead isn't yet in userLeadLinks (e.g. new session
+      // before the link is established). Without this, each unlinked lead gets its own
+      // independent 20 free credits, bypassing the pool cap entirely.
+      if (identifier.userId && identifier.leadId) {
+        const currentLeadAlreadyInPool = pool.leadWallets.some(
+          (w) => w.leadId === identifier.leadId,
+        );
+        if (!currentLeadAlreadyInPool) {
+          const [currentLeadWallet] = await db
+            .select()
+            .from(creditWallets)
+            .where(eq(creditWallets.leadId, identifier.leadId))
+            .limit(1);
+          if (currentLeadWallet) {
+            pool = {
+              ...pool,
+              leadWallets: [...pool.leadWallets, currentLeadWallet],
+            };
+          }
+        }
+      }
+
+      // AUTOMATIC EXPIRATION: Expire old credits before deducting
+      const walletIds = [
+        pool.userWallet?.id,
+        ...pool.leadWallets.map((w) => w.id),
+      ].filter((id): id is string => id !== undefined);
+      await CreditRepository.expireExpiredCreditsForWallets(walletIds, logger);
+
+      // Ensure monthly credits are current for ENTIRE pool (pool-aware reset)
+      await CreditRepository.ensureMonthlyFreeCreditsForPool(
+        pool,
+        logger,
+        locale,
+      );
+
+      // Global daily cap check for free-tier pools (no paid credits anywhere)
+      const isFreeTierPool =
+        (pool.userWallet?.balance ?? 0) === 0 &&
+        pool.leadWallets.every((w) => w.balance === 0);
+      if (isFreeTierPool) {
+        const capCheck = await PublicCapRepository.checkCap(logger, locale);
+        if (!capCheck.success) {
+          return capCheck;
+        }
+      }
+
+      // Determine which wallets to deduct from based on user type
+      let walletsForDeduction: CreditWallet[];
+
+      if (identifier.userId && pool.userWallet) {
+        // Authenticated user: ALL lead wallets in pool (free credits are shared) + user wallet
+        walletsForDeduction = [...pool.leadWallets, pool.userWallet];
+      } else {
+        // Public user: only lead wallets (no paid credits)
+        walletsForDeduction = pool.leadWallets;
+      }
+
+      // Execute deduction within a transaction for atomicity
+      const result = await withTransaction(logger, async (tx) => {
+        let remaining = amount;
+
+        // Enforce pool limit: max 20 free credits can be spent per period
+        const now = new Date();
+        const currentPeriodId = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
+
+        const leadWalletIds = pool.leadWallets.map((w) => w.id);
+        if (leadWalletIds.length > 0) {
+          const usageTransactions = await tx
+            .select()
+            .from(creditTransactions)
+            .where(
+              and(
+                inArray(creditTransactions.walletId, leadWalletIds),
+                eq(creditTransactions.freePeriodId, currentPeriodId),
+                eq(creditTransactions.type, CreditTransactionType.USAGE),
+              ),
+            );
+
+          const freeCreditsSpentThisPeriod = usageTransactions.reduce(
+            (sum, txn) => {
+              const metadata = txn.metadata as {
+                freeCreditsUsed?: number;
+              } | null;
+              return sum + (metadata?.freeCreditsUsed || 0);
+            },
+            0,
+          );
+
+          // Re-fetch lead wallets inside transaction with FOR UPDATE to prevent
+          // concurrent over-spending of free credits across the pool
+          const freshLeadWallets = await tx
+            .select({
+              freeCreditsRemaining: creditWallets.freeCreditsRemaining,
+            })
+            .from(creditWallets)
+            .where(inArray(creditWallets.id, leadWalletIds))
+            .for("update");
+          const actualFreeRemaining = freshLeadWallets.reduce(
+            (sum, w) => sum + w.freeCreditsRemaining,
+            0,
+          );
+          // Cap uses BOTH wallet balance AND transaction history.
+          // After a pool merge, two leads may each have remaining free credits
+          // but their combined period spending already exceeds the pool limit.
+          // Example: lead A spent 15, lead B spent 15 → 30 spent total → 0 available,
+          // even though wallets still show freeCreditsRemaining > 0.
+          const freeCreditsAvailableInPool = Math.min(
+            actualFreeRemaining,
+            Math.max(0, FREE_CREDIT_POOL - freeCreditsSpentThisPeriod),
+          );
+
+          logger.debug("Pool free credit limit check", {
+            poolId: pool.poolId,
+            currentPeriodId,
+            freeCreditsSpentThisPeriod,
+            freeCreditsAvailableInPool,
+            requestedAmount: amount,
+          });
+
+          // STEP 1: Deduct from free credits FIRST
+          let freeCreditsToDeduct = Math.min(
+            remaining,
+            freeCreditsAvailableInPool,
+          );
+
+          for (const wallet of walletsForDeduction) {
+            if (freeCreditsToDeduct <= 0) {
+              break;
+            }
+
+            // Only deduct free credits from lead wallets (not user wallets)
+            if (wallet.userId) {
+              continue;
+            }
+
+            const [lockedWallet] = await tx
+              .select()
+              .from(creditWallets)
+              .where(eq(creditWallets.id, wallet.id))
+              .for("update");
+
+            if (!lockedWallet || lockedWallet.freeCreditsRemaining <= 0) {
+              continue;
+            }
+
+            const deduction = Math.min(
+              lockedWallet.freeCreditsRemaining,
+              freeCreditsToDeduct,
+            );
+            await tx
+              .update(creditWallets)
+              .set({
+                freeCreditsRemaining:
+                  lockedWallet.freeCreditsRemaining - deduction,
+                updatedAt: new Date(),
+              })
+              .where(eq(creditWallets.id, lockedWallet.id));
+
+            // Record transaction
+            // balanceAfter = remaining free in this wallet + user wallet's paid balance
+            // This gives the user a meaningful "total credits after" value in history
+            const freeAfter = lockedWallet.freeCreditsRemaining - deduction;
+            const paidBalance = pool.userWallet?.balance ?? 0;
+            await tx.insert(creditTransactions).values({
+              walletId: lockedWallet.id,
+              amount: -deduction,
+              balanceAfter: freeAfter + paidBalance,
+              type: CreditTransactionType.USAGE,
+              modelId,
+              feature,
+              messageId,
+              freePeriodId: lockedWallet.freePeriodId,
+              metadata: {
+                cost: amount,
+                messageId,
+                freeCreditsUsed: deduction,
+                packCreditsUsed: 0,
+              },
+            });
+
+            remaining -= deduction;
+            freeCreditsToDeduct -= deduction;
+          }
+        }
+
+        // STEP 2: Deduct from expiring subscription credits
+        if (remaining > 0 && pool.userWallet) {
+          const expiringWalletIds = [pool.userWallet.id];
+          const expiringPacks = await tx
+            .select()
+            .from(creditPacks)
+            .where(
+              and(
+                inArray(creditPacks.walletId, expiringWalletIds),
+                eq(creditPacks.type, CreditPackType.SUBSCRIPTION),
+                not(isNull(creditPacks.expiresAt)),
+                gte(creditPacks.expiresAt, new Date()),
+              ),
+            )
+            .orderBy(sql`${creditPacks.expiresAt} ASC`)
+            .for("update"); // Lock packs to prevent race conditions
+
+          for (const pack of expiringPacks) {
+            if (remaining <= 0) {
+              break;
+            }
+
+            const deduction = Math.min(pack.remaining, remaining);
+
+            // Update wallet balance
+            await tx
+              .update(creditWallets)
+              .set({
+                balance: sql`GREATEST(0, ${creditWallets.balance} - ${deduction})`,
+                updatedAt: new Date(),
+              })
+              .where(eq(creditWallets.id, pack.walletId));
+
+            // Get updated balance for transaction record
+            const [updatedWallet] = await tx
+              .select({ balance: creditWallets.balance })
+              .from(creditWallets)
+              .where(eq(creditWallets.id, pack.walletId));
+
+            // Get wallet's freePeriodId for transaction
+            const [walletInfo] = await tx
+              .select({ freePeriodId: creditWallets.freePeriodId })
+              .from(creditWallets)
+              .where(eq(creditWallets.id, pack.walletId));
+
+            // Record transaction before modifying/deleting pack (FK constraint)
+            await tx.insert(creditTransactions).values({
+              walletId: pack.walletId,
+              amount: -deduction,
+              balanceAfter: updatedWallet?.balance || 0,
+              type: CreditTransactionType.USAGE,
+              modelId,
+              feature,
+              messageId,
+              packId: pack.id,
+              freePeriodId: walletInfo?.freePeriodId || null,
+              metadata: {
+                cost: amount,
+                messageId,
+                freeCreditsUsed: 0,
+                packCreditsUsed: deduction,
+              },
+            });
+
+            // Delete or update pack after transaction is recorded
+            if (deduction === pack.remaining) {
+              await tx.delete(creditPacks).where(eq(creditPacks.id, pack.id));
+            } else {
+              await tx
+                .update(creditPacks)
+                .set({
+                  remaining: pack.remaining - deduction,
+                  updatedAt: new Date(),
+                })
+                .where(eq(creditPacks.id, pack.id));
+            }
+
+            remaining -= deduction;
+          }
+        }
+
+        // STEP 3: Deduct from earned credits (referral rewards)
+        if (remaining > 0 && pool.userWallet) {
+          const earnedWalletIds = [pool.userWallet.id];
+          const earnedPacks = await tx
+            .select()
+            .from(creditPacks)
+            .where(
+              and(
+                inArray(creditPacks.walletId, earnedWalletIds),
+                eq(creditPacks.type, CreditPackType.EARNED),
+              ),
+            )
+            .orderBy(creditPacks.createdAt) // FIFO for earned credits
+            .for("update"); // Lock packs to prevent race conditions
+
+          for (const pack of earnedPacks) {
+            if (remaining <= 0) {
+              break;
+            }
+
+            const deduction = Math.min(pack.remaining, remaining);
+
+            // Update wallet balance
+            await tx
+              .update(creditWallets)
+              .set({
+                balance: sql`GREATEST(0, ${creditWallets.balance} - ${deduction})`,
+                updatedAt: new Date(),
+              })
+              .where(eq(creditWallets.id, pack.walletId));
+
+            // Get updated balance for transaction record
+            const [updatedWallet] = await tx
+              .select({ balance: creditWallets.balance })
+              .from(creditWallets)
+              .where(eq(creditWallets.id, pack.walletId));
+
+            // Get wallet's freePeriodId for transaction
+            const [walletInfo] = await tx
+              .select({ freePeriodId: creditWallets.freePeriodId })
+              .from(creditWallets)
+              .where(eq(creditWallets.id, pack.walletId));
+
+            // Record transaction before modifying/deleting pack (FK constraint)
+            await tx.insert(creditTransactions).values({
+              walletId: pack.walletId,
+              amount: -deduction,
+              balanceAfter: updatedWallet?.balance || 0,
+              type: CreditTransactionType.USAGE,
+              modelId,
+              feature,
+              messageId,
+              packId: pack.id,
+              freePeriodId: walletInfo?.freePeriodId || null,
+              metadata: {
+                cost: amount,
+                messageId,
+                freeCreditsUsed: 0,
+                packCreditsUsed: deduction,
+              },
+            });
+
+            // Delete or update pack after transaction is recorded
+            if (deduction === pack.remaining) {
+              await tx.delete(creditPacks).where(eq(creditPacks.id, pack.id));
+            } else {
+              await tx
+                .update(creditPacks)
+                .set({
+                  remaining: pack.remaining - deduction,
+                  updatedAt: new Date(),
+                })
+                .where(eq(creditPacks.id, pack.id));
+            }
+
+            remaining -= deduction;
+          }
+        }
+
+        // STEP 4: Deduct from permanent purchased credits (LAST - never expire)
+        if (remaining > 0 && pool.userWallet) {
+          const permanentWalletIds = [pool.userWallet.id];
+          const permanentPacks = await tx
+            .select()
+            .from(creditPacks)
+            .where(
+              and(
+                inArray(creditPacks.walletId, permanentWalletIds),
+                or(
+                  eq(creditPacks.type, CreditPackType.PERMANENT),
+                  eq(creditPacks.type, CreditPackType.BONUS),
+                ),
+                isNull(creditPacks.expiresAt),
+              ),
+            )
+            .orderBy(desc(creditPacks.createdAt))
+            .for("update"); // Lock packs to prevent race conditions
+
+          for (const pack of permanentPacks) {
+            if (remaining <= 0) {
+              break;
+            }
+
+            const deduction = Math.min(pack.remaining, remaining);
+
+            // Update wallet balance
+            await tx
+              .update(creditWallets)
+              .set({
+                balance: sql`GREATEST(0, ${creditWallets.balance} - ${deduction})`,
+                updatedAt: new Date(),
+              })
+              .where(eq(creditWallets.id, pack.walletId));
+
+            // Get updated balance for transaction record
+            const [updatedWallet] = await tx
+              .select({ balance: creditWallets.balance })
+              .from(creditWallets)
+              .where(eq(creditWallets.id, pack.walletId));
+
+            // Get wallet's freePeriodId for transaction
+            const [walletInfo] = await tx
+              .select({ freePeriodId: creditWallets.freePeriodId })
+              .from(creditWallets)
+              .where(eq(creditWallets.id, pack.walletId));
+
+            // Record transaction before modifying/deleting pack (FK constraint)
+            await tx.insert(creditTransactions).values({
+              walletId: pack.walletId,
+              amount: -deduction,
+              balanceAfter: updatedWallet?.balance || 0,
+              type: CreditTransactionType.USAGE,
+              modelId,
+              feature,
+              messageId,
+              packId: pack.id,
+              freePeriodId: walletInfo?.freePeriodId || null,
+              metadata: {
+                cost: amount,
+                messageId,
+                freeCreditsUsed: 0,
+                packCreditsUsed: deduction,
+              },
+            });
+
+            // Delete or update pack after transaction is recorded
+            if (deduction === pack.remaining) {
+              await tx.delete(creditPacks).where(eq(creditPacks.id, pack.id));
+            } else {
+              await tx
+                .update(creditPacks)
+                .set({
+                  remaining: pack.remaining - deduction,
+                  updatedAt: new Date(),
+                })
+                .where(eq(creditPacks.id, pack.id));
+            }
+
+            remaining -= deduction;
+          }
+        }
+
+        if (remaining > 0) {
+          if (allowPartial) {
+            // For model/TTS/STT: deduct what we can, commit the transaction
+            logger.info("Partial credit deduction (graceful)", {
+              requested: amount,
+              deducted: amount - remaining,
+              remaining,
+              poolId: pool.poolId,
+              feature,
+            });
+            // Return partial flag so callers can propagate it
+            return success({ partial: true });
+          } else {
+            // For tools/endpoints: insufficient credits, rollback without creating record
+            const availableCredits = [
+              ...(pool.userWallet ? [pool.userWallet] : []),
+              ...pool.leadWallets,
+            ].reduce(
+              (sum, wallet) =>
+                sum + wallet.balance + (wallet.freeCreditsRemaining ?? 0),
+              0,
+            );
+
+            logger.warn("Insufficient credits for tool/endpoint", {
+              requested: amount,
+              available: availableCredits,
+              poolId: pool.poolId,
+              feature,
+            });
+            return fail({
+              message: t("errors.insufficientCredits"),
+              errorType: ErrorResponseTypes.BAD_REQUEST,
+            });
+          }
+        }
+
+        return success({ partial: false });
+      });
+
+      if (!result.success) {
+        return result;
+      }
+
+      logger.debug("Credits deducted from pool", {
+        poolId: pool.poolId,
+        poolType: pool.poolType,
+        amount,
+        walletCount: walletsForDeduction.length,
+        partial: result.data.partial,
+      });
+
+      // Increment global public cap counter for free-tier pools (non-fatal, fire-and-forget)
+      if (isFreeTierPool) {
+        void PublicCapRepository.incrementSpend(amount, logger);
+      }
+
+      return success({ partial: result.data.partial });
+    } catch (error) {
+      logger.error("Failed to deduct credits", parseError(error), {
+        ...identifier,
+        amount,
+      });
+      return fail({
+        message: t("errors.deductCreditsFailed"),
+        errorType: ErrorResponseTypes.INTERNAL_ERROR,
+      });
+    }
+  }
+
+  /**
+   * Get transaction history for authenticated user
+   *
+   * Shows:
+   * - Current lead's transactions (including FREE_GRANT)
+   * - User wallet's paid transactions
+   * - Aggregated usage from other linked leads (summed as "usage from other devices")
+   */
+  private static async getTransactions(
+    userId: string,
+    leadId: string | undefined,
+    limit: number,
+    offset: number,
+    logger: EndpointLogger,
+    t: CreditsT,
+  ): Promise<
+    ResponseType<{
+      transactions: CreditTransactionOutput[];
+      totalCount: number;
+    }>
+  > {
+    try {
+      // Read-only pool fetch - does NOT create wallets or trigger side effects
+      const poolResult = await CreditRepository.getUserPoolReadOnly(
+        userId,
+        logger,
+        t,
+      );
+      if (!poolResult.success) {
+        return poolResult;
+      }
+
+      const updatedPool = poolResult.data;
+      if (!updatedPool.userWallet) {
+        return success({
+          transactions: [],
+          totalCount: 0,
+        });
+      }
+
+      // Find current lead's wallet (may not exist if user has no lead on this device)
+      // When leadId is empty (admin view with no specific lead), treat all lead wallets as current
+      const currentLeadWallet = leadId
+        ? updatedPool.leadWallets.find((w) => w.leadId === leadId)
+        : undefined;
+
+      // Use the wallet's actual freePeriodId for consistency
+      const currentPeriodId = updatedPool.userWallet.freePeriodId;
+
+      // Find the most recent FREE_GRANT for this period to get the reset cutoff time
+      const [latestGrant] = await db
+        .select()
+        .from(creditTransactions)
+        .where(
+          and(
+            inArray(
+              creditTransactions.walletId,
+              updatedPool.leadWallets.map((w) => w.id),
+            ),
+            eq(creditTransactions.freePeriodId, currentPeriodId),
+            eq(creditTransactions.type, CreditTransactionType.FREE_GRANT),
+          ),
+        )
+        .orderBy(desc(creditTransactions.createdAt))
+        .limit(1);
+
+      // Calculate spending from OTHER linked leads (not current lead) for summary entry
+      // Only count USAGE after the most recent FREE_GRANT to avoid counting old usage
+      let otherLeadsSpending = 0;
+      for (const leadWallet of updatedPool.leadWallets) {
+        if (currentLeadWallet && leadWallet.id === currentLeadWallet.id) {
+          continue; // Skip current lead
+        }
+
+        const leadTransactions = await db
+          .select()
+          .from(creditTransactions)
+          .where(
+            and(
+              eq(creditTransactions.walletId, leadWallet.id),
+              eq(creditTransactions.freePeriodId, currentPeriodId),
+              eq(creditTransactions.type, CreditTransactionType.USAGE),
+              latestGrant
+                ? gte(creditTransactions.createdAt, latestGrant.createdAt)
+                : sql`true`,
+            ),
+          );
+
+        const leadSpending = leadTransactions.reduce(
+          (sum, txn) => sum + Math.abs(txn.amount),
+          0,
+        );
+        otherLeadsSpending += leadSpending;
+      }
+
+      // Round to avoid floating point precision artifacts
+      otherLeadsSpending =
+        Math.round(otherLeadsSpending * 1_000_000) / 1_000_000;
+
+      // Adjust offset and limit to account for synthetic summary entry on page 1
+      const hasSummaryEntry = otherLeadsSpending > 0;
+      const adjustedOffset =
+        hasSummaryEntry && offset > 0 ? offset - 1 : offset;
+      const adjustedLimit = hasSummaryEntry && offset === 0 ? limit - 1 : limit;
+
+      // Fetch transactions from current lead wallet (if exists) AND user wallet
+      // When no specific lead (admin view), include all lead wallets
+      const walletIds = leadId
+        ? currentLeadWallet
+          ? [currentLeadWallet.id, updatedPool.userWallet.id]
+          : [updatedPool.userWallet.id]
+        : [
+            updatedPool.userWallet.id,
+            ...updatedPool.leadWallets.map((w) => w.id),
+          ];
+      const transactions = await db
+        .select()
+        .from(creditTransactions)
+        .where(inArray(creditTransactions.walletId, walletIds))
+        .orderBy(desc(creditTransactions.createdAt))
+        .limit(adjustedLimit)
+        .offset(adjustedOffset);
+
+      const [{ count }] = await db
+        .select({ count: sql<number>`count(*)` })
+        .from(creditTransactions)
+        .where(inArray(creditTransactions.walletId, walletIds));
+
+      // Convert count to number (PostgreSQL count returns bigint as string)
+      const totalCount = Number(count);
+      const result: CreditTransactionOutput[] = transactions.map(
+        (transaction) => {
+          const featureLabel = CreditRepository.getFetaureLabel(
+            transaction.modelId,
+            transaction.feature,
+          );
+          return {
+            id: transaction.id,
+            amount: transaction.amount,
+            balanceAfter: transaction.balanceAfter,
+            type: featureLabel
+              ? `${t(transaction.type)} (${featureLabel})`
+              : t(transaction.type),
+            modelId: transaction.modelId,
+            messageId: transaction.messageId,
+            createdAt: transaction.createdAt,
+          };
+        },
+      );
+
+      // Add summary entry for other leads' spending if > 0
+      if (otherLeadsSpending > 0 && offset === 0) {
+        result.unshift({
+          id: "other-devices-summary",
+          amount: -otherLeadsSpending,
+          balanceAfter: updatedPool.userWallet.balance,
+          type: t(CreditTransactionType.OTHER_DEVICES),
+          messageId: null,
+          createdAt: new Date(),
+        });
+      }
+
+      return success({
+        transactions: result,
+        totalCount: totalCount + (otherLeadsSpending > 0 ? 1 : 0),
+      });
+    } catch (error) {
+      logger.error("Failed to get transactions", parseError(error), { userId });
+      return fail({
+        message: t("errors.getTransactionsFailed"),
+        errorType: ErrorResponseTypes.INTERNAL_ERROR,
+      });
+    }
+  }
+
+  private static getFetaureLabel(
+    modelId:
+      | ChatModelId
+      | ImageVisionModelId
+      | VideoVisionModelId
+      | AudioVisionModelId
+      | null,
+    featureName: string | null,
+  ): string | null {
+    // Vision model IDs are a subset of ChatModelId string values,
+    // so chatModelOptionsIndex covers all cases (chat + vision).
+    return modelId
+      ? (chatModelOptionsIndex[modelId]?.name ?? featureName)
+      : featureName;
+  }
+
+  /**
+   * Get transaction history (unified method for route handler)
+   * Handles both authenticated users and public users
+   */
+  static async getTransactionHistory(
+    data: CreditsHistoryGetRequestOutput,
+    user: JwtPayloadType,
+    logger: EndpointLogger,
+    t: CreditsT,
+    locale: CountryLanguage,
+  ): Promise<ResponseType<CreditsHistoryGetResponseOutput>> {
+    const { page, limit } = data.paginationInfo;
+    const offset = (page - 1) * limit;
+
+    // Only admins may use targetUserId / targetLeadId to view another entity's history
+    const isAdmin = user.isPublic
+      ? false
+      : ((user.roles?.includes(UserRole.ADMIN) &&
+          (data.targetLeadId ?? data.targetUserId)) ??
+        false);
+    // When admin views a specific user, use the target lead if provided,
+    // otherwise undefined means show all leads in the user's pool
+    const effectiveLeadId = isAdmin ? data.targetLeadId : user.leadId;
+    const effectiveUserId =
+      (isAdmin ? data.targetUserId : user.id) || undefined;
+
+    const result =
+      effectiveUserId !== undefined
+        ? await CreditRepository.getTransactions(
+            effectiveUserId,
+            effectiveLeadId,
+            limit,
+            offset,
+            logger,
+            t,
+          )
+        : effectiveLeadId !== undefined
+          ? await CreditRepository.getTransactionsByLeadId(
+              effectiveLeadId,
+              limit,
+              offset,
+              logger,
+              t,
+              locale,
+            )
+          : fail({
+              message: t("errors.invalidIdentifier"),
+              errorType: ErrorResponseTypes.BAD_REQUEST,
+            });
+
+    if (!result.success) {
+      return result;
+    }
+
+    const totalPages = Math.ceil(result.data.totalCount / limit);
+
+    return {
+      success: true,
+      data: {
+        transactions: result.data.transactions,
+        paginationInfo: {
+          totalCount: result.data.totalCount,
+          pageCount: totalPages,
+        },
+      },
+      message: result.message,
+    };
+  }
+
+  /**
+   * Get transactions by lead ID
+   * Shows only current lead wallet's transactions + summary of other devices' spending
+   */
+  private static async getTransactionsByLeadId(
+    leadId: string | undefined,
+    limit: number,
+    offset: number,
+    logger: EndpointLogger,
+    t: CreditsT,
+    locale: CountryLanguage,
+  ): Promise<
+    ResponseType<{
+      transactions: CreditTransactionOutput[];
+      totalCount: number;
+    }>
+  > {
+    try {
+      if (!leadId) {
+        return fail({
+          message: t("errors.invalidIdentifier"),
+          errorType: ErrorResponseTypes.NOT_FOUND,
+        });
+      }
+      // Get lead pool (lead wallets only, no user wallet)
+      const poolResult = await CreditRepository.getLeadPoolOnly(
+        leadId,
+        logger,
+        t,
+        locale,
+      );
+      if (!poolResult.success) {
+        return poolResult;
+      }
+
+      const pool = poolResult.data;
+
+      // Ensure monthly free credits are reset if needed (new period)
+      await CreditRepository.ensureMonthlyFreeCreditsForPool(
+        pool,
+        logger,
+        locale,
+      );
+
+      // Refetch pool to get updated period IDs after potential reset
+      const updatedPoolResult = await CreditRepository.getLeadPoolOnly(
+        leadId,
+        logger,
+        t,
+        locale,
+      );
+      if (!updatedPoolResult.success) {
+        return updatedPoolResult;
+      }
+
+      const updatedPool = updatedPoolResult.data;
+      const allWallets = [
+        updatedPool.userWallet,
+        ...updatedPool.leadWallets,
+      ].filter((w): w is CreditWallet => w !== null);
+
+      // Find current lead's wallet
+      const currentWallet = allWallets.find((w) => w.leadId === leadId);
+      if (!currentWallet) {
+        return success({
+          transactions: [],
+          totalCount: 0,
+        });
+      }
+
+      // Use the wallet's actual freePeriodId for consistency
+      const currentPeriodId = currentWallet.freePeriodId;
+
+      // Find the most recent FREE_GRANT for this period to get the reset cutoff time
+      const leadWalletIds = allWallets
+        .filter((w) => w.leadId !== null)
+        .map((w) => w.id);
+      const [latestGrant] = leadWalletIds.length
+        ? await db
+            .select()
+            .from(creditTransactions)
+            .where(
+              and(
+                inArray(creditTransactions.walletId, leadWalletIds),
+                eq(creditTransactions.freePeriodId, currentPeriodId),
+                eq(creditTransactions.type, CreditTransactionType.FREE_GRANT),
+              ),
+            )
+            .orderBy(desc(creditTransactions.createdAt))
+            .limit(1)
+        : [];
+
+      // Calculate total spending from other linked lead wallets in current period (for summary entry)
+      // Only count USAGE after the most recent FREE_GRANT to avoid counting old usage
+      const otherWallets = allWallets.filter((w) => w.id !== currentWallet.id);
+      let otherDevicesSpending = 0;
+
+      if (otherWallets.length > 0) {
+        const otherWalletIds = otherWallets.map((w) => w.id);
+        const otherTransactions = await db
+          .select()
+          .from(creditTransactions)
+          .where(
+            and(
+              inArray(creditTransactions.walletId, otherWalletIds),
+              eq(creditTransactions.freePeriodId, currentPeriodId),
+              eq(creditTransactions.type, CreditTransactionType.USAGE),
+              latestGrant
+                ? gte(creditTransactions.createdAt, latestGrant.createdAt)
+                : sql`true`,
+            ),
+          );
+
+        otherDevicesSpending =
+          Math.round(
+            otherTransactions.reduce(
+              (sum, txn) => sum + Math.abs(txn.amount),
+              0,
+            ) * 1_000_000,
+          ) / 1_000_000;
+      }
+
+      // Adjust offset and limit to account for synthetic summary entry on page 1
+      const hasSummaryEntry = otherDevicesSpending > 0;
+      const adjustedOffset =
+        hasSummaryEntry && offset > 0 ? offset - 1 : offset;
+      const adjustedLimit = hasSummaryEntry && offset === 0 ? limit - 1 : limit;
+
+      // Fetch transactions from ONLY current wallet
+      const transactions = await db
+        .select()
+        .from(creditTransactions)
+        .where(eq(creditTransactions.walletId, currentWallet.id))
+        .orderBy(desc(creditTransactions.createdAt))
+        .limit(adjustedLimit)
+        .offset(adjustedOffset);
+
+      const [{ count }] = await db
+        .select({ count: sql<number>`count(*)` })
+        .from(creditTransactions)
+        .where(eq(creditTransactions.walletId, currentWallet.id));
+
+      // Convert count to number (PostgreSQL count returns bigint as string)
+      const totalCount = Number(count);
+      const result: CreditTransactionOutput[] = transactions.map(
+        (transaction) => {
+          const featureLabel = CreditRepository.getFetaureLabel(
+            transaction.modelId,
+            transaction.feature,
+          );
+          return {
+            id: transaction.id,
+            amount: transaction.amount,
+            balanceAfter: transaction.balanceAfter,
+            type: featureLabel
+              ? `${t(transaction.type)} (${featureLabel})`
+              : t(transaction.type),
+            messageId: transaction.messageId,
+            createdAt: transaction.createdAt,
+          };
+        },
+      );
+
+      // Add summary entry for other devices' spending if > 0
+      if (otherDevicesSpending > 0 && offset === 0) {
+        result.unshift({
+          id: "other-devices-summary",
+          amount: -otherDevicesSpending,
+          balanceAfter: currentWallet.balance,
+          type: t("enums.transactionType.otherDevices"),
+          messageId: null,
+          createdAt: new Date(),
+        });
+      }
+
+      return success({
+        transactions: result,
+        totalCount: totalCount + (otherDevicesSpending > 0 ? 1 : 0),
+      });
+    } catch (error) {
+      logger.error("Failed to get transactions", parseError(error), { leadId });
+      return fail({
+        message: t("errors.getTransactionsFailed"),
+        errorType: ErrorResponseTypes.INTERNAL_ERROR,
+      });
+    }
+  }
+
+  /**
+   * Expire old subscription credits (cron job)
+   * Creates EXPIRY transaction before deleting packs
+   * Each pack expiration is wrapped in a transaction for atomicity
+   */
+  static async expireCredits(
+    logger: EndpointLogger,
+    t: CreditsT,
+  ): Promise<ResponseType<number>> {
+    try {
+      const expiredPacks = await db
+        .select()
+        .from(creditPacks)
+        .where(
+          and(
+            eq(creditPacks.type, CreditPackType.SUBSCRIPTION),
+            lt(creditPacks.expiresAt, new Date()),
+          ),
+        );
+
+      let expiredCount = 0;
+
+      for (const pack of expiredPacks) {
+        try {
+          // Wrap each pack expiration in a transaction for atomicity
+          await withTransaction(logger, async (tx) => {
+            if (pack.remaining > 0) {
+              // Lock wallet to prevent concurrent modifications
+              const [wallet] = await tx
+                .select()
+                .from(creditWallets)
+                .where(eq(creditWallets.id, pack.walletId))
+                .for("update")
+                .limit(1);
+
+              if (wallet) {
+                // Atomic balance update with floor
+                await tx
+                  .update(creditWallets)
+                  .set({
+                    balance: sql`GREATEST(0, ${creditWallets.balance} - ${pack.remaining})`,
+                    updatedAt: new Date(),
+                  })
+                  .where(eq(creditWallets.id, wallet.id));
+
+                // Re-read for accurate balanceAfter
+                const [updated] = await tx
+                  .select({ balance: creditWallets.balance })
+                  .from(creditWallets)
+                  .where(eq(creditWallets.id, wallet.id));
+
+                // Create EXPIRY transaction (preserves history)
+                await tx.insert(creditTransactions).values({
+                  walletId: wallet.id,
+                  amount: -pack.remaining,
+                  balanceAfter: updated?.balance ?? 0,
+                  type: CreditTransactionType.EXPIRY,
+                  packId: pack.id,
+                  freePeriodId: wallet.freePeriodId,
+                  metadata: {
+                    expiredPackId: pack.id,
+                    expiredAmount: pack.remaining,
+                    originalAmount: pack.originalAmount,
+                    expiredAt: pack.expiresAt?.toISOString() ?? null,
+                  },
+                });
+              }
+            }
+
+            // Delete the expired pack
+            await tx.delete(creditPacks).where(eq(creditPacks.id, pack.id));
+          });
+
+          expiredCount++;
+        } catch (packError) {
+          // Log individual pack failure but continue with other packs
+          logger.error(
+            "Failed to expire individual pack",
+            parseError(packError),
+            {
+              packId: pack.id,
+              walletId: pack.walletId,
+            },
+          );
+        }
+      }
+
+      logger.info("Expired credits cleanup completed", { expiredCount });
+      return success(expiredCount);
+    } catch (error) {
+      logger.error("Failed to expire credits", parseError(error));
+      return fail({
+        message: t("errors.expireCreditsFailed"),
+        errorType: ErrorResponseTypes.INTERNAL_ERROR,
+      });
+    }
+  }
+
+  /**
+   * Get credit identifier based on subscription status
+   */
+  static async getCreditIdentifierBySubscription(
+    userId: string,
+    leadId: string,
+    logger: EndpointLogger,
+    t: CreditsT,
+  ): Promise<
+    ResponseType<{
+      userId?: string;
+      leadId?: string;
+      creditType: CreditTypeIdentifierValue;
+    }>
+  > {
+    try {
+      // Check if user has an active subscription
+      const [subscription] = await db
+        .select()
+        .from(subscriptions)
+        .where(eq(subscriptions.userId, userId))
+        .limit(1);
+
+      const hasActiveSubscription =
+        subscription && subscription.status === SubscriptionStatus.ACTIVE;
+
+      if (hasActiveSubscription) {
+        logger.debug("Using user credits (subscription)", {
+          userId,
+          subscriptionId: subscription.id,
+        });
+        return success({
+          userId,
+          creditType: CreditTypeIdentifier.USER_SUBSCRIPTION,
+        });
+      }
+
+      // No subscription: use user wallet (which has free credits)
+      logger.debug("Using user credits (no subscription)", { userId });
+      return success({
+        userId,
+        creditType: CreditTypeIdentifier.LEAD_FREE,
+      });
+    } catch (error) {
+      logger.error("Failed to get credit identifier", parseError(error), {
+        userId,
+        leadId,
+      });
+      return fail({
+        message: t("errors.getCreditIdentifierFailed"),
+        errorType: ErrorResponseTypes.INTERNAL_ERROR,
+      });
+    }
+  }
+
+  /**
+   * Deduct credits for a feature (high-level wrapper)
+   */
+  static async deductCreditsForFeature(
+    user: JwtPayloadType,
+    cost: number,
+    feature: string,
+    logger: EndpointLogger,
+    t: CreditsT,
+    // oxlint-disable-next-line no-unused-vars -- locale is unused on server, but required on native
+    locale: CountryLanguage,
+  ): Promise<ResponseType<DeductForModelResult>> {
+    if (cost <= 0) {
+      logger.debug("Skipping credit deduction - zero or negative cost", {
+        feature,
+        cost,
+      });
+      return success({});
+    }
+
+    try {
+      const creditMessageId = crypto.randomUUID();
+      let identifier: CreditIdentifier;
+
+      if (user.isPublic && user.leadId) {
+        // Public user: only leadId
+        identifier = { leadId: user.leadId };
+      } else if (user.id) {
+        // Authenticated user: userId + leadId (for current lead's free credits)
+        identifier = { userId: user.id, leadId: user.leadId };
+      } else if (user.leadId) {
+        // Fallback: leadId only
+        identifier = { leadId: user.leadId };
+      } else {
+        logger.error("No identifier for credit deduction", { feature, cost });
+        return fail({
+          message: t("errors.getCreditIdentifierFailed"),
+          errorType: ErrorResponseTypes.INTERNAL_ERROR,
+        });
+      }
+
+      const result = await CreditRepository.deductCredits(
+        identifier,
+        cost,
+        undefined,
+        feature,
+        creditMessageId,
+        logger,
+        t,
+        locale,
+      );
+
+      if (!result.success) {
+        logger.error(`Failed to deduct credits for ${feature}`, {
+          ...identifier,
+          cost,
+        });
+        return fail({
+          message: t("errors.deductionFailed"),
+          errorType: ErrorResponseTypes.PAYMENT_REQUIRED,
+        });
+      }
+
+      logger.debug(`Credits deducted for ${feature}`, {
+        ...identifier,
+        cost,
+        messageId: creditMessageId,
+      });
+
+      CreditRepository.emitBalanceUpdate(user, logger, t, locale);
+      return success({ messageId: creditMessageId });
+    } catch (error) {
+      logger.error(`Error deducting credits for ${feature}`, {
+        error: error instanceof Error ? error.message : String(error),
+        cost,
+      });
+      return fail({
+        message: t("errors.deductionFailed"),
+        errorType: ErrorResponseTypes.INTERNAL_ERROR,
+      });
+    }
+  }
+
+  /**
+   * Deduct credits for TTS (graceful - allows partial deduction to 0)
+   */
+  static async deductCreditsForTTS(
+    user: JwtPayloadType,
+    cost: number,
+    logger: EndpointLogger,
+    // oxlint-disable-next-line no-unused-vars -- locale is unused on server, but required on native
+    locale: CountryLanguage,
+    t: CreditsT,
+  ): Promise<ResponseType<DeductForModelResult>> {
+    if (cost <= 0) {
+      logger.debug("Skipping TTS credit deduction - zero cost", { cost });
+      return success({});
+    }
+
+    try {
+      const creditMessageId = crypto.randomUUID();
+      let identifier: CreditIdentifier;
+
+      if (user.isPublic && user.leadId) {
+        identifier = { leadId: user.leadId };
+      } else if (user.id) {
+        identifier = { userId: user.id, leadId: user.leadId };
+      } else if (user.leadId) {
+        identifier = { leadId: user.leadId };
+      } else {
+        logger.error("No identifier for TTS credit deduction", { cost });
+        return fail({
+          message: t("errors.getCreditIdentifierFailed"),
+          errorType: ErrorResponseTypes.INTERNAL_ERROR,
+        });
+      }
+      const result = await CreditRepository.deductCredits(
+        identifier,
+        cost,
+        undefined,
+        t("repository.tts"),
+        creditMessageId,
+        logger,
+        t,
+        locale,
+        true, // allowPartial = true for TTS
+      );
+
+      if (!result.success) {
+        logger.warn("TTS credit deduction failed", {
+          ...identifier,
+          cost,
+        });
+        return fail({
+          message: t("errors.deductionFailed"),
+          errorType: ErrorResponseTypes.PAYMENT_REQUIRED,
+        });
+      }
+
+      const partialDeduction = result.data?.partial ?? false;
+      logger.debug("TTS credits deducted", {
+        ...identifier,
+        cost,
+        messageId: creditMessageId,
+        partialDeduction,
+      });
+
+      CreditRepository.emitBalanceUpdate(user, logger, t, locale);
+      return success({ messageId: creditMessageId, partialDeduction });
+    } catch (error) {
+      logger.error("Failed to deduct TTS credits", parseError(error), {
+        cost,
+      });
+      return fail({
+        message: t("errors.deductionFailed"),
+        errorType: ErrorResponseTypes.INTERNAL_ERROR,
+      });
+    }
+  }
+
+  /**
+   * Deduct credits for STT (graceful - allows partial deduction to 0)
+   */
+  static async deductCreditsForSTT(
+    user: JwtPayloadType,
+    cost: number,
+    logger: EndpointLogger,
+    t: CreditsT,
+    // oxlint-disable-next-line no-unused-vars -- locale is unused on server, but required on native
+    locale: CountryLanguage,
+  ): Promise<ResponseType<DeductForModelResult>> {
+    if (cost <= 0) {
+      logger.debug("Skipping STT credit deduction - zero cost", { cost });
+      return success({});
+    }
+
+    try {
+      const creditMessageId = crypto.randomUUID();
+      let identifier: CreditIdentifier;
+
+      if (user.isPublic && user.leadId) {
+        identifier = { leadId: user.leadId };
+      } else if (user.id) {
+        identifier = { userId: user.id, leadId: user.leadId };
+      } else if (user.leadId) {
+        identifier = { leadId: user.leadId };
+      } else {
+        logger.error("No identifier for STT credit deduction", { cost });
+        return fail({
+          message: t("errors.getCreditIdentifierFailed"),
+          errorType: ErrorResponseTypes.INTERNAL_ERROR,
+        });
+      }
+      const result = await CreditRepository.deductCredits(
+        identifier,
+        cost,
+        undefined,
+        t("repository.stt"),
+        creditMessageId,
+        logger,
+        t,
+        locale,
+        true, // allowPartial = true for STT
+      );
+
+      if (!result.success) {
+        logger.warn("STT credit deduction failed", {
+          ...identifier,
+          cost,
+        });
+        return fail({
+          message: t("errors.deductionFailed"),
+          errorType: ErrorResponseTypes.PAYMENT_REQUIRED,
+        });
+      }
+
+      const partialDeduction = result.data?.partial ?? false;
+      logger.debug("STT credits deducted", {
+        ...identifier,
+        cost,
+        messageId: creditMessageId,
+        partialDeduction,
+      });
+
+      CreditRepository.emitBalanceUpdate(user, logger, t, locale);
+      return success({ messageId: creditMessageId, partialDeduction });
+    } catch (error) {
+      logger.error("Failed to deduct STT credits", parseError(error), {
+        cost,
+      });
+      return fail({
+        message: t("errors.deductionFailed"),
+        errorType: ErrorResponseTypes.INTERNAL_ERROR,
+      });
+    }
+  }
+
+  /**
+   * Deduct credits for model usage with partial deduction allowed
+   * If full amount cannot be deducted, deducts what's available (to 0) and returns success
+   * This is ONLY for model costs at the end of streaming - we eat the cost difference
+   */
+  static async deductCreditsForModelUsage(
+    user: JwtPayloadType,
+    cost: number,
+    model:
+      | ChatModelId
+      | ImageVisionModelId
+      | VideoVisionModelId
+      | AudioVisionModelId,
+    logger: EndpointLogger,
+    t: CreditsT,
+    // oxlint-disable-next-line no-unused-vars -- locale is unused on server, but required on native
+    locale: CountryLanguage,
+  ): Promise<ResponseType<DeductForModelResult>> {
+    if (cost <= 0) {
+      logger.debug("Skipping credit deduction - zero or negative cost", {
+        model,
+        cost,
+      });
+      return success({});
+    }
+
+    try {
+      const creditMessageId = crypto.randomUUID();
+      let identifier: CreditIdentifier;
+
+      if (user.isPublic && user.leadId) {
+        identifier = { leadId: user.leadId };
+      } else if (user.id) {
+        identifier = { userId: user.id, leadId: user.leadId };
+      } else if (user.leadId) {
+        identifier = { leadId: user.leadId };
+      } else {
+        logger.error("No identifier for credit deduction", { model, cost });
+        return fail({
+          message: t("errors.getCreditIdentifierFailed"),
+          errorType: ErrorResponseTypes.INTERNAL_ERROR,
+        });
+      }
+
+      // Call internal deduct method with allowPartial=true for model usage
+      const result = await CreditRepository.deductCredits(
+        identifier,
+        cost,
+        model,
+        undefined,
+        creditMessageId,
+        logger,
+        t,
+        locale,
+        true, // Allow partial deduction for model usage
+      );
+
+      if (!result.success) {
+        logger.warn(`Model usage: Credit deduction failed`, {
+          ...identifier,
+          requestedCost: cost,
+          model,
+        });
+        return fail({
+          message: t("errors.deductionFailed"),
+          errorType: ErrorResponseTypes.PAYMENT_REQUIRED,
+        });
+      }
+
+      const partialDeduction = result.data?.partial ?? false;
+      if (partialDeduction) {
+        logger.warn(
+          `Model usage: Partial credit deduction (insufficient funds, deducted to 0)`,
+          {
+            ...identifier,
+            requestedCost: cost,
+            model,
+          },
+        );
+      }
+
+      logger.debug(`Credits deducted for model usage`, {
+        ...identifier,
+        cost,
+        model,
+        messageId: creditMessageId,
+        partialDeduction,
+      });
+
+      CreditRepository.emitBalanceUpdate(user, logger, t, locale);
+      return success({ messageId: creditMessageId, partialDeduction });
+    } catch (error) {
+      logger.error(`Error deducting credits for model`, {
+        error: error instanceof Error ? error.message : String(error),
+        cost,
+        model,
+      });
+      return fail({
+        message: t("errors.deductionFailed"),
+        errorType: ErrorResponseTypes.INTERNAL_ERROR,
+      });
+    }
+  }
+
+  /**
+   * Handle credit pack purchase from webhook
+   * CRITICAL: Includes idempotency check to prevent duplicate credit additions
+   */
+  static async handleCreditPackPurchase(
+    session: CreditPackCheckoutSession,
+    logger: EndpointLogger,
+    t: CreditsT,
+  ): Promise<void> {
+    try {
+      const userId = session.metadata?.userId;
+      const totalCredits = parseInt(session.metadata?.totalCredits || "0", 10);
+
+      if (!userId || !totalCredits) {
+        logger.error("Invalid credit pack metadata", {
+          sessionId: session.id,
+          metadata: session.metadata,
+        });
+        return;
+      }
+
+      // IDEMPOTENCY CHECK: Verify this session hasn't been processed already
+      const [existingPack] = await db
+        .select()
+        .from(creditPacks)
+        .where(sql`${creditPacks.metadata}->>'sessionId' = ${session.id}`)
+        .limit(1);
+
+      if (existingPack) {
+        logger.info("Credit pack already processed for session", {
+          sessionId: session.id,
+          packId: existingPack.id,
+          userId,
+        });
+        return; // Idempotent - already processed
+      }
+
+      const result = await CreditRepository.addUserCredits(
+        userId,
+        totalCredits,
+        "permanent",
+        logger,
+        t,
+        undefined, // no expiration for permanent packs
+        session.id, // sessionId for idempotency tracking
+      );
+
+      if (!result.success) {
+        logger.error("Failed to add credits after purchase", {
+          sessionId: session.id,
+          userId,
+          totalCredits,
+        });
+      } else {
+        logger.info("Credits added after purchase", {
+          sessionId: session.id,
+          userId,
+          totalCredits,
+        });
+
+        // Send confirmation emails (user + admin)
+        try {
+          const { users: usersTable } = await import("../user/db");
+          const [fullUser] = await db
+            .select({
+              email: usersTable.email,
+              privateName: usersTable.privateName,
+              locale: usersTable.locale,
+            })
+            .from(usersTable)
+            .where(eq(usersTable.id, userId))
+            .limit(1);
+
+          const [leadLink] = await db
+            .select({ leadId: userLeadLinks.leadId })
+            .from(userLeadLinks)
+            .where(eq(userLeadLinks.userId, userId))
+            .limit(1);
+
+          if (fullUser) {
+            const userLocale = fullUser.locale;
+            const { scopedTranslation: creditsScopedTranslation } =
+              await import("./i18n");
+            const { t: emailT } = creditsScopedTranslation.scopedT(userLocale);
+
+            const {
+              creditPackUserEmailTemplate,
+              creditPackAdminEmailTemplate,
+            } = await import("./email");
+            const { EmailSendingRepository } =
+              await import("../messenger/providers/email/smtp-client/email-sending/repository");
+            const { contactClientRepository } =
+              await import("../contact/repository-client");
+            const { configScopedTranslation } = await import("@/config/i18n");
+            const { createTrackingContext } =
+              await import("../messenger/providers/email/smtp-client/components/tracking_context.email");
+            const { t: configT } = configScopedTranslation.scopedT(userLocale);
+            const appName = configT("appName");
+            const leadId = leadLink?.leadId ?? userId;
+
+            const userJsx = creditPackUserEmailTemplate.component({
+              props: {
+                privateName: fullUser.privateName,
+                userId,
+                leadId,
+                credits: totalCredits,
+                userEmail: fullUser.email,
+              },
+              t: emailT,
+              locale: userLocale,
+              recipientEmail: fullUser.email,
+              tracking: createTrackingContext(userLocale, leadId, userId),
+            });
+            await EmailSendingRepository.sendEmail(
+              {
+                jsx: userJsx,
+                subject: emailT("email.creditPack.user.subject", { appName }),
+                toEmail: fullUser.email,
+                toName: fullUser.privateName,
+                locale: userLocale,
+              },
+              logger,
+              userLocale,
+            );
+
+            const adminEmail =
+              contactClientRepository.getSupportEmail(userLocale);
+            const adminJsx = creditPackAdminEmailTemplate.component({
+              props: {
+                userEmail: fullUser.email,
+                credits: totalCredits,
+              },
+              t: emailT,
+              locale: userLocale,
+              recipientEmail: adminEmail,
+              tracking: createTrackingContext(userLocale),
+            });
+            await EmailSendingRepository.sendEmail(
+              {
+                jsx: adminJsx,
+                subject: emailT("email.creditPack.admin.subject", {
+                  appName,
+                  credits: totalCredits.toLocaleString(),
+                }),
+                toEmail: adminEmail,
+                toName: appName,
+                locale: userLocale,
+              },
+              logger,
+              userLocale,
+            );
+
+            logger.info("Sent credit pack confirmation emails", { userId });
+          }
+        } catch (emailError) {
+          logger.error("Failed to send credit pack emails", {
+            error: parseError(emailError),
+            sessionId: session.id,
+            userId,
+          });
+        }
+      }
+    } catch (error) {
+      logger.error("Failed to handle credit pack purchase", {
+        error: parseError(error),
+        sessionId: session.id,
+      });
+    }
+  }
+
+  /**
+   * Handle NOWPayments success redirect for credit pack purchases.
+   * Called from the subscription page when NP_id is present and type=credits.
+   * Looks up invoice by callbackToken, verifies ownership, grants credits.
+   * Idempotent via providerInvoiceId.
+   */
+  static async handleNowPaymentsCreditSuccessRedirect(
+    npId: string,
+    token: string | undefined,
+    userId: string,
+    locale: CountryLanguage,
+    logger: EndpointLogger,
+  ): Promise<void> {
+    try {
+      const invoices = token
+        ? await db
+            .select()
+            .from(paymentInvoices)
+            .where(eq(paymentInvoices.callbackToken, token))
+            .limit(1)
+        : await db
+            .select()
+            .from(paymentInvoices)
+            .where(eq(paymentInvoices.userId, userId))
+            .orderBy(paymentInvoices.createdAt)
+            .limit(1);
+
+      const invoice = invoices[0];
+
+      if (!invoice?.metadata) {
+        logger.warn("No invoice found for NOWPayments credit redirect", {
+          npId,
+          token,
+          userId,
+        });
+        return;
+      }
+
+      const meta = invoice.metadata as Record<string, string>;
+
+      if (meta.type !== "credit_pack") {
+        logger.info("Invoice is not a credit_pack, skipping", {
+          type: meta.type,
+        });
+        return;
+      }
+
+      if (invoice.userId !== userId) {
+        logger.warn("User mismatch on NOWPayments credit redirect", {
+          invoiceUserId: invoice.userId,
+          requestUserId: userId,
+        });
+        return;
+      }
+
+      const { scopedTranslation: creditsScopedTranslation } =
+        await import("./i18n");
+      const { t } = creditsScopedTranslation.scopedT(locale);
+
+      await CreditRepository.handleCreditPackPurchase(
+        { id: invoice.providerInvoiceId, metadata: { ...meta, userId } },
+        logger,
+        t,
+      );
+
+      logger.info("NOWPayments credit pack processed on redirect", {
+        npId,
+        invoiceId: invoice.providerInvoiceId,
+        userId,
+      });
+    } catch (error) {
+      logger.error("Failed to process NOWPayments credit redirect", {
+        error: String(error),
+        npId,
+        userId,
+      });
+    }
+  }
+
+  /**
+   * Link lead wallets to user during signup/login.
+   * Pool free-credit cap (20/period) is enforced at deduction time via
+   * transaction-history check, so no wallet surgery needed here.
+   */
+  static async mergePendingLeadWallets(
+    userId: string,
+    leadIds: string[],
+    logger: EndpointLogger,
+    t: CreditsT,
+    locale: CountryLanguage,
+  ): Promise<ResponseType<void>> {
+    try {
+      logger.debug("Linking lead wallets to user during signup/login", {
+        userId,
+        leadIds: leadIds.length,
+      });
+
+      // Get user pool (this will create user wallet if it doesn't exist)
+      const poolResult = await CreditRepository.getUserPool(
+        userId,
+        logger,
+        t,
+        locale,
+      );
+      if (!poolResult.success) {
+        logger.error("Failed to get user pool during signup", {
+          userId,
+          error: poolResult.message,
+        });
+        return poolResult;
+      }
+
+      logger.debug("Lead wallets linked to user pool", {
+        userId,
+        poolLeadCount: poolResult.data.leadWallets.length,
+      });
+
+      return success();
+    } catch (error) {
+      logger.error(
+        "Failed to link lead wallets during signup",
+        parseError(error),
+        {
+          userId,
+          leadIds,
+        },
+      );
+      return fail({
+        message: t("errors.mergeLeadWalletsFailed"),
+        errorType: ErrorResponseTypes.INTERNAL_ERROR,
+      });
+    }
+  }
+
+  /**
+   * Check if identifier has sufficient credits (repository-level business logic)
+   * Moved from BaseCreditHandler to enforce repository-first architecture
+   */
+  static async hasSufficientCredits(
+    user: JwtPayloadType,
+    required: number,
+    logger: EndpointLogger,
+    t: CreditsT,
+    // oxlint-disable-next-line no-unused-vars -- locale is unused on server, but required on native
+    locale: CountryLanguage,
+  ): Promise<boolean> {
+    const balanceResult = await CreditRepository.getBalance(
+      user,
+      logger,
+      t,
+      locale,
+    );
+    if (!balanceResult.success) {
+      return false;
+    }
+    return balanceResult.data.total >= required;
+  }
+
+  /**
+   * Generate unique message ID for credit transactions
+   * Moved from BaseCreditHandler to enforce repository-first architecture
+   */
+  static generateMessageId(): string {
+    return `msg_${Date.now()}_${Math.random().toString(36).slice(2, 15)}`;
+  }
+
+  /**
+   * Add earned credits from referral commission
+   * Creates an "earned" credit pack with REFERRAL_EARNING transaction
+   */
+  static async addEarnedCredits(
+    userId: string,
+    amountCents: number,
+    sourceUserId: string,
+    transactionId: string,
+    commissionPercent: number,
+    originalAmountCents: number,
+    logger: EndpointLogger,
+    t: CreditsT,
+    sourceUserEmail?: string,
+  ): Promise<ResponseType<AddReferralBonusResult>> {
+    try {
+      // Get or create user wallet
+      const walletResult = await CreditRepository.getOrCreateUserWallet(
+        userId,
+        logger,
+        t,
+      );
+      if (!walletResult.success) {
+        return walletResult;
+      }
+
+      const wallet = walletResult.data;
+
+      // Atomic: insert pack, increment balance, create transaction in one transaction
+      const result = await withTransaction(logger, async (tx) => {
+        const [newPack] = await tx
+          .insert(creditPacks)
+          .values({
+            walletId: wallet.id,
+            originalAmount: amountCents,
+            remaining: amountCents,
+            type: CreditPackType.EARNED,
+            expiresAt: null,
+            source: "referral_earning",
+            metadata: {
+              sourceUserId,
+              transactionId,
+            },
+          })
+          .returning();
+
+        // Atomic SQL increment - prevents lost updates from concurrent writes
+        const [updated] = await tx
+          .update(creditWallets)
+          .set({
+            balance: sql`${creditWallets.balance} + ${amountCents}`,
+            updatedAt: new Date(),
+          })
+          .where(eq(creditWallets.id, wallet.id))
+          .returning({ balance: creditWallets.balance });
+
+        const [txRecord] = await tx
+          .insert(creditTransactions)
+          .values({
+            walletId: wallet.id,
+            amount: amountCents,
+            balanceAfter: updated.balance,
+            type: CreditTransactionType.REFERRAL_EARNING,
+            packId: newPack.id,
+            freePeriodId: wallet.freePeriodId,
+            metadata: {
+              sourceUserId,
+              sourceUserEmail,
+              transactionId,
+              commissionPercent,
+              originalAmountCents,
+            },
+          })
+          .returning();
+
+        return { packId: newPack.id, transactionId: txRecord.id };
+      });
+
+      logger.info("Earned credits added from referral", {
+        userId,
+        amountCents,
+        sourceUserId,
+        packId: result.packId,
+        transactionId: result.transactionId,
+      });
+
+      return success(result);
+    } catch (error) {
+      logger.error("Failed to add earned credits", parseError(error), {
+        userId,
+        amountCents,
+        sourceUserId,
+      });
+      return fail({
+        message: t("errors.addEarnedCreditsFailed"),
+        errorType: ErrorResponseTypes.INTERNAL_ERROR,
+      });
+    }
+  }
+
+  /**
+   * Get earned credits balance for a user
+   * Returns total earned, available (not locked), and locked amounts
+   */
+  static async getEarnedCreditsBalance(
+    userId: string,
+    logger: EndpointLogger,
+    t: CreditsT,
+  ): Promise<
+    ResponseType<{
+      total: number;
+      available: number;
+      locked: number;
+    }>
+  > {
+    try {
+      const walletResult = await CreditRepository.getOrCreateUserWallet(
+        userId,
+        logger,
+        t,
+      );
+      if (!walletResult.success) {
+        return walletResult;
+      }
+
+      const wallet = walletResult.data;
+
+      // Sum all earned credit packs
+      const earnedPacks = await db
+        .select()
+        .from(creditPacks)
+        .where(
+          and(
+            eq(creditPacks.walletId, wallet.id),
+            eq(creditPacks.type, CreditPackType.EARNED),
+          ),
+        );
+
+      const total = earnedPacks.reduce((sum, pack) => sum + pack.remaining, 0);
+
+      // Calculate locked amount from pending/approved/processing payout requests
+      const pendingPayouts = await db
+        .select({ amountCents: payoutRequests.amountCents })
+        .from(payoutRequests)
+        .where(
+          and(
+            eq(payoutRequests.userId, userId),
+            inArray(payoutRequests.status, [
+              PayoutStatus.PENDING,
+              PayoutStatus.APPROVED,
+              PayoutStatus.PROCESSING,
+            ]),
+          ),
+        );
+
+      const locked = pendingPayouts.reduce((sum, p) => sum + p.amountCents, 0);
+      const available = Math.max(0, total - locked);
+
+      return success({
+        total,
+        available,
+        locked,
+      });
+    } catch (error) {
+      logger.error("Failed to get earned credits balance", parseError(error), {
+        userId,
+      });
+      return fail({
+        message: t("errors.getEarnedBalanceFailed"),
+        errorType: ErrorResponseTypes.INTERNAL_ERROR,
+      });
+    }
+  }
+
+  /**
+   * Deduct earned credits for payout
+   * Creates REFERRAL_PAYOUT transaction
+   */
+  static async deductEarnedCredits(
+    userId: string,
+    amountCents: number,
+    payoutRequestId: string,
+    currency: "BTC" | "USDC" | "CREDITS",
+    logger: EndpointLogger,
+    t: CreditsT,
+  ): Promise<ResponseType<void>> {
+    try {
+      const walletResult = await CreditRepository.getOrCreateUserWallet(
+        userId,
+        logger,
+        t,
+      );
+      if (!walletResult.success) {
+        return walletResult;
+      }
+
+      const wallet = walletResult.data;
+
+      const txResult = await withTransaction(logger, async (tx) => {
+        // Lock wallet row to prevent concurrent deductions
+        const [lockedWallet] = await tx
+          .select()
+          .from(creditWallets)
+          .where(eq(creditWallets.id, wallet.id))
+          .for("update")
+          .limit(1);
+
+        if (!lockedWallet) {
+          return fail({
+            message: t("errors.deductEarnedCreditsFailed"),
+            errorType: ErrorResponseTypes.NOT_FOUND,
+          });
+        }
+
+        // Get earned packs ordered by creation (FIFO), locked to prevent concurrent reads
+        const earnedPacks = await tx
+          .select()
+          .from(creditPacks)
+          .where(
+            and(
+              eq(creditPacks.walletId, wallet.id),
+              eq(creditPacks.type, CreditPackType.EARNED),
+            ),
+          )
+          .orderBy(creditPacks.createdAt)
+          .for("update");
+
+        let remaining = amountCents;
+
+        for (const pack of earnedPacks) {
+          if (remaining <= 0) {
+            break;
+          }
+
+          const deduction = Math.min(pack.remaining, remaining);
+
+          if (deduction === pack.remaining) {
+            await tx.delete(creditPacks).where(eq(creditPacks.id, pack.id));
+          } else {
+            await tx
+              .update(creditPacks)
+              .set({
+                remaining: pack.remaining - deduction,
+                updatedAt: new Date(),
+              })
+              .where(eq(creditPacks.id, pack.id));
+          }
+
+          remaining -= deduction;
+        }
+
+        if (remaining > 0) {
+          return fail({
+            message: t("errors.deductEarnedCreditsFailed"),
+            errorType: ErrorResponseTypes.BAD_REQUEST,
+          });
+        }
+
+        // Update wallet balance atomically with floor
+        await tx
+          .update(creditWallets)
+          .set({
+            balance: sql`GREATEST(0, ${creditWallets.balance} - ${amountCents})`,
+            updatedAt: new Date(),
+          })
+          .where(eq(creditWallets.id, wallet.id));
+
+        // Re-read for accurate balanceAfter
+        const [updatedWallet] = await tx
+          .select({ balance: creditWallets.balance })
+          .from(creditWallets)
+          .where(eq(creditWallets.id, wallet.id));
+
+        // Create REFERRAL_PAYOUT transaction
+        await tx.insert(creditTransactions).values({
+          walletId: wallet.id,
+          amount: -amountCents,
+          balanceAfter: updatedWallet?.balance ?? 0,
+          type: CreditTransactionType.REFERRAL_PAYOUT,
+          freePeriodId: lockedWallet.freePeriodId,
+          metadata: {
+            payoutRequestId,
+            currency,
+            amountCents,
+          },
+        });
+
+        return success();
+      });
+
+      if (!txResult.success) {
+        return txResult;
+      }
+
+      logger.info("Earned credits deducted for payout", {
+        userId,
+        amountCents,
+        payoutRequestId,
+        currency,
+      });
+
+      return success();
+    } catch (error) {
+      logger.error("Failed to deduct earned credits", parseError(error), {
+        userId,
+        amountCents,
+        payoutRequestId,
+      });
+      return fail({
+        message: t("errors.deductEarnedCreditsFailed"),
+        errorType: ErrorResponseTypes.INTERNAL_ERROR,
+      });
+    }
+  }
+
+  /**
+   * Get referral transactions for a user (earnings and payouts)
+   */
+  static async getReferralTransactions(
+    userId: string,
+    limit: number,
+    offset: number,
+    logger: EndpointLogger,
+    t: CreditsT,
+  ): Promise<
+    ResponseType<{
+      transactions: CreditTransactionOutput[];
+      totalCount: number;
+    }>
+  > {
+    try {
+      const walletResult = await CreditRepository.getOrCreateUserWallet(
+        userId,
+        logger,
+        t,
+      );
+      if (!walletResult.success) {
+        return walletResult;
+      }
+
+      const wallet = walletResult.data;
+
+      // Get only referral-related transactions
+      const transactions = await db
+        .select()
+        .from(creditTransactions)
+        .where(
+          and(
+            eq(creditTransactions.walletId, wallet.id),
+            inArray(creditTransactions.type, [
+              CreditTransactionType.REFERRAL_EARNING,
+              CreditTransactionType.REFERRAL_PAYOUT,
+            ]),
+          ),
+        )
+        .orderBy(desc(creditTransactions.createdAt))
+        .limit(limit)
+        .offset(offset);
+
+      const [{ count }] = await db
+        .select({ count: sql<number>`count(*)` })
+        .from(creditTransactions)
+        .where(
+          and(
+            eq(creditTransactions.walletId, wallet.id),
+            inArray(creditTransactions.type, [
+              CreditTransactionType.REFERRAL_EARNING,
+              CreditTransactionType.REFERRAL_PAYOUT,
+            ]),
+          ),
+        );
+
+      const result: CreditTransactionOutput[] = transactions.map((txn) => ({
+        id: txn.id,
+        amount: txn.amount,
+        balanceAfter: txn.balanceAfter,
+        type: txn.type,
+        messageId: txn.messageId,
+        createdAt: txn.createdAt,
+      }));
+
+      return success({
+        transactions: result,
+        totalCount: count,
+      });
+    } catch (error) {
+      logger.error("Failed to get referral transactions", parseError(error), {
+        userId,
+      });
+      return fail({
+        message: t("errors.getReferralTransactionsFailed"),
+        errorType: ErrorResponseTypes.INTERNAL_ERROR,
+      });
+    }
+  }
+
+  /**
+   * Fire-and-forget: fetch updated balance and broadcast it on the credits WS channel.
+   * Called after every credit deduction so the client balance updates in real time.
+   */
+  private static emitBalanceUpdate(
+    user: JwtPayloadType,
+    logger: EndpointLogger,
+    t: CreditsT,
+    locale: CountryLanguage,
+  ): void {
+    void CreditRepository.getBalance(user, logger, t, locale).then((result) => {
+      if (!result.success) {
+        return undefined;
+      }
+      const { total, expiring, permanent, earned, free, expiresAt, capacity } =
+        result.data;
+      const emitCredits = createEndpointEmitter(
+        creditsDefinitions.GET,
+        logger,
+        user,
+      );
+      emitCredits("credits-balance-updated", {
+        total,
+        expiring,
+        permanent,
+        earned,
+        free,
+        expiresAt,
+        capacity,
+      });
+      return undefined;
+    });
+  }
+}
+
+// Type for native repository type checking
+export type CreditRepositoryType = Pick<
+  typeof CreditRepository,
+  keyof typeof CreditRepository
+>;

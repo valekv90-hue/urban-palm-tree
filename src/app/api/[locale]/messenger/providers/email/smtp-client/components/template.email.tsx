@@ -1,0 +1,271 @@
+import {
+  Body,
+  Container,
+  Html,
+  Preview,
+  Section,
+} from "@react-email/components";
+import type { JSX, ReactNode } from "react";
+
+import { contactClientRepository } from "@/app/api/[locale]/contact/repository-client";
+import { FEEDBACK_REWARD_CREDITS } from "@/app/api/[locale]/credits/constants";
+import { configScopedTranslation } from "@/config/i18n";
+import { envClient } from "@/config/env-client";
+import type { CountryLanguage } from "@/i18n/core/config";
+
+import { scopedTranslation } from "../i18n";
+import { EmailImage } from "./email-image.email";
+import { TrackedLink } from "./tracked_link.email";
+import { TrackedPixel } from "./tracked_pixel.email";
+import type { TrackingContext } from "./tracking_context.email";
+
+interface EmailTemplateProps {
+  title: string;
+  previewText: string;
+  children: ReactNode;
+  locale: CountryLanguage;
+  tracking: TrackingContext;
+  recipientEmail: string;
+}
+
+export function EmailTemplate({
+  title,
+  previewText,
+  children,
+  locale,
+  tracking,
+  recipientEmail,
+}: EmailTemplateProps): JSX.Element {
+  const currentYear = new Date().getFullYear();
+  const { t: globalT } = configScopedTranslation.scopedT(locale);
+  const { t } = scopedTranslation.scopedT(locale);
+
+  return (
+    <Html lang={locale.split("-")[0]}>
+      <Preview>{previewText}</Preview>
+      <Body
+        style={{
+          backgroundColor: "#f8fafc",
+          fontFamily:
+            '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif',
+          margin: "0",
+          padding: "0",
+        }}
+      >
+        <Container
+          style={{
+            padding: "0",
+            width: "100%",
+            maxWidth: "600px",
+            margin: "0 auto",
+          }}
+        >
+          {/* Header with logo and app name */}
+          <Section
+            style={{
+              backgroundColor: "#f8fafc", // Light gray-blue background
+              borderTopLeftRadius: "8px",
+              borderTopRightRadius: "8px",
+              padding: "32px 24px",
+              textAlign: "left",
+              backgroundImage:
+                "linear-gradient(135deg, #f8fafc 0%, #e2e8f0 100%)",
+              borderBottom: "3px solid #3b82f6",
+            }}
+          >
+            {/* Logo section - left aligned like nav */}
+            <div
+              style={{
+                display: "flex",
+                alignItems: "center",
+                gap: "6px",
+                marginBottom: "12px",
+              }}
+            >
+              <EmailImage
+                src="/images/unbottled-icon.png"
+                alt={globalT("appName")}
+                width="28"
+                height="28"
+                recipientEmail={recipientEmail}
+                style={{
+                  display: "block",
+                }}
+              />
+              <div
+                style={{
+                  fontSize: "16px",
+                  fontWeight: "700",
+                  margin: "0",
+                  color: "#111827",
+                  lineHeight: "1",
+                  letterSpacing: "-0.025em",
+                  whiteSpace: "nowrap",
+                }}
+              >
+                {globalT("appName")}
+              </div>
+            </div>
+            <div
+              style={{
+                display: "flex",
+                flexDirection: "column",
+                alignItems: "flex-start",
+              }}
+            >
+              {/* Tagline - below logo, left aligned */}
+              <div
+                style={{
+                  fontSize: "14px",
+                  fontWeight: "500",
+                  color: "#64748b", // Muted blue-gray for tagline
+                  textAlign: "left",
+                  fontStyle: "italic",
+                  margin: "0",
+                }}
+              >
+                {t("components.email.tagline")}
+              </div>
+            </div>
+          </Section>
+
+          {/* Main content section */}
+          <Section
+            style={{
+              backgroundColor: "#ffffff",
+              padding: "32px 24px",
+              boxShadow: "0 2px 8px rgba(0, 0, 0, 0.06)",
+              borderLeft: "1px solid #e5e7eb",
+              borderRight: "1px solid #e5e7eb",
+            }}
+          >
+            {/* Title */}
+            <div
+              style={{
+                fontSize: "24px",
+                fontWeight: "700",
+                textAlign: "center",
+                color: "#111827",
+                margin: "0 0 8px",
+              }}
+            >
+              {title}
+            </div>
+
+            {/* Decorative line under title */}
+            <div
+              style={{
+                width: "80px",
+                height: "4px",
+                backgroundColor: "#3b82f6",
+                margin: "0 auto 24px",
+                borderRadius: "2px",
+              }}
+            />
+
+            {/* Main content */}
+            <div
+              style={{
+                padding: "8px 0",
+              }}
+            >
+              {children}
+            </div>
+          </Section>
+
+          {/* Footer */}
+          <Section
+            style={{
+              backgroundColor: "#f8fafc",
+              borderBottomLeftRadius: "8px",
+              borderBottomRightRadius: "8px",
+              padding: "28px 24px 20px",
+              textAlign: "center",
+              borderTop: "1px solid #e5e7eb",
+            }}
+          >
+            {/* Feedback ask */}
+            <div
+              style={{
+                fontSize: "13px",
+                fontWeight: "600",
+                color: "#374151",
+                margin: "0 0 4px 0",
+              }}
+            >
+              {t("components.email.footer.feedbackHook")}
+            </div>
+            <div
+              style={{
+                fontSize: "12px",
+                color: "#6b7280",
+                lineHeight: "1.5",
+                margin: "0 0 12px 0",
+              }}
+            >
+              {t("components.email.footer.feedbackBody", {
+                credits: FEEDBACK_REWARD_CREDITS,
+              })}
+            </div>
+            <TrackedLink
+              href={`mailto:${contactClientRepository.getSupportEmail(locale)}`}
+              tracking={tracking}
+              style={{
+                color: "#2563eb",
+                textDecoration: "none",
+                fontWeight: "500",
+                fontSize: "13px",
+                display: "inline-block",
+                marginBottom: "24px",
+              }}
+            >
+              {t("components.email.footer.feedbackLink")}
+            </TrackedLink>
+
+            {/* Divider */}
+            <div
+              style={{
+                borderTop: "1px solid #e5e7eb",
+                margin: "0 0 16px 0",
+              }}
+            />
+
+            {/* Legal row */}
+            <div
+              style={{
+                fontSize: "12px",
+                color: "#9ca3af",
+                textAlign: "center",
+                lineHeight: "1.8",
+              }}
+            >
+              <TrackedLink
+                href={envClient.NEXT_PUBLIC_APP_URL}
+                tracking={tracking}
+                style={{ color: "#9ca3af", textDecoration: "none" }}
+              >
+                {globalT("appName")}
+              </TrackedLink>
+              {t("components.email.footer.footerSeparator")}
+              <TrackedLink
+                href={`mailto:${contactClientRepository.getSupportEmail(locale)}`}
+                tracking={tracking}
+                style={{ color: "#9ca3af", textDecoration: "none" }}
+              >
+                {t("components.email.footer.needHelp")}
+              </TrackedLink>
+              <br />
+              {t("components.email.footer.copyright", {
+                currentYear,
+                appName: globalT("appName"),
+              })}
+            </div>
+          </Section>
+        </Container>
+
+        {/* Tracking pixel at the end of email */}
+        <TrackedPixel tracking={tracking} />
+      </Body>
+    </Html>
+  );
+}
