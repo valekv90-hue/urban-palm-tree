@@ -1,0 +1,143 @@
+diff --git a/dist/esm/vite/start-manifest-plugin/plugin.js b/dist/esm/vite/start-manifest-plugin/plugin.js
+--- a/dist/esm/vite/start-manifest-plugin/plugin.js
++++ b/dist/esm/vite/start-manifest-plugin/plugin.js
+@@ -34,8 +34,8 @@
+ 				basePath: resolvedStartConfig.basePaths.publicBase,
+ 				bundledDev: isClientBundledDev(this.environment)
+ 			});
+-			if (this.environment.name !== START_ENVIRONMENT_NAMES.server) return getEmptyStartManifestModule(clientEntry, devClientRuntime);
+-			if (this.environment.config.command === "serve") return getEmptyStartManifestModule(clientEntry, devClientRuntime);
++			const isDev = this.environment.config.command === "serve";
++			if (isDev || this.environment.name !== START_ENVIRONMENT_NAMES.server) return getEmptyStartManifestModule(clientEntry, devClientRuntime, !isDev);
+ 			const routeTreeRoutes = globalThis.TSS_ROUTES_MANIFEST;
+ 			if (!clientBuild) return getEmptyStartManifestModule(clientEntry);
+ 			const startManifest = buildStartManifest({
+@@ -66,7 +66,7 @@
+ 		if ("names" in bundleEntry && bundleEntry.names.includes(assetName)) return fileName;
+ 	}
+ }
+-function getEmptyStartManifestModule(clientEntry, clientRuntime) {
++function getEmptyStartManifestModule(clientEntry, clientRuntime, preloadEntry = true) {
+ 	if (clientRuntime) {
+ 		const entries = [clientRuntime, clientEntry];
+ 		return `export const tsrStartManifest = () => (${serializeStartManifest({ routes: { [rootRouteId]: {
+@@ -78,10 +78,12 @@
+ 			} }))
+ 		} } })})`;
+ 	}
++	// The async script already loads the dev entry. Firefox can fail a
++	// modulepreload reinserted after that module is already loaded.
+ 	return `export const tsrStartManifest = () => ({
+       routes: {
+         __root__: {
+-          preloads: ['${clientEntry}'],
++          preloads: ${JSON.stringify(preloadEntry ? [clientEntry] : [])},
+           scripts: [{ attrs: { type: 'module', async: true, src: '${clientEntry}' } }],
+         },
+       },
+diff --git a/dist/esm/vite/import-protection-plugin/plugin.js b/dist/esm/vite/import-protection-plugin/plugin.js
+--- a/dist/esm/vite/import-protection-plugin/plugin.js
++++ b/dist/esm/vite/import-protection-plugin/plugin.js
+@@ -462,6 +462,18 @@
+ 	}
+ 	function getRelativePath(absolutePath) {
+ 		return getImportProtectionRelativePath(config.root, absolutePath);
++	}
++	// File rules are fixed for a compiled matcher set. Many importers share
++	// the same dependencies, so reuse both positive and negative matches.
++	const fileDenialByRules = new WeakMap();
++	function getFileDenial(file, matchers) {
++		const results = getOrCreate(fileDenialByRules, matchers, () => new Map());
++		const cached = results.get(file);
++		if (cached !== void 0) return cached;
++		const match = checkFileDenial(getRelativePath(file), matchers) ?? null;
++		if (results.size >= 8192) results.delete(results.keys().next().value);
++		results.set(file, match);
++		return match;
+ 	}
+ 	/** Reset all caches on an EnvState (called from buildStart). */
+ 	function clearEnvState(envState) {
+@@ -947,7 +959,8 @@
+ 			}
+ 		},
+ 		load: {
+-			filter: { id: new RegExp(getResolvedVirtualModuleMatchers().map(escapeRegExp).join("|")) },
++			// The load handler only accepts resolved virtual IDs at the start of the string.
++			filter: { id: new RegExp(`^(?:${getResolvedVirtualModuleMatchers().map(escapeRegExp).join("|")})`) },
+ 			handler(id) {
+ 				if (IMPORT_PROTECTION_DEBUG) {
+ 					if (matchesDebugFilter(id)) debugLog("load:handler", {
+@@ -1052,7 +1065,7 @@
+ 					});
+ 				}
+ 				if (!shouldCheckImporter(file)) return;
+-				const selfFileMatch = checkFileDenial(getRelativePath(file), matchers);
++				const selfFileMatch = getFileDenial(file, matchers);
+ 				if (selfFileMatch) {
+ 					let exportNames = [];
+ 					try {
+@@ -1115,8 +1128,7 @@
+ 						}
+ 						envState.graph.addEdge(resolvedPath, file, src);
+ 						if (isDevMock) {
+-							const relativePath = getRelativePath(resolvedPath);
+-							const fileMatch = checkFileDenial(relativePath, matchers);
++							const fileMatch = getFileDenial(resolvedPath, matchers);
+ 							if (fileMatch) {
+ 								captureDiagnosticSourceMap(result, () => this.getCombinedSourcemap(), "devViolation");
+ 								const info = buildFileViolationInfo(envName, envType, file, src, resolvedPath, fileMatch.pattern);
+diff --git a/dist/esm/start-compiler/handleCreateServerFn.js b/dist/esm/start-compiler/handleCreateServerFn.js
+--- a/dist/esm/start-compiler/handleCreateServerFn.js
++++ b/dist/esm/start-compiler/handleCreateServerFn.js
+@@ -14,9 +14,6 @@
+   import.meta.webpackHot.accept(() => {})
+ }
+ `, { placeholderPattern: false });
+-var serverRpcTemplate = babel.template.expression(`createServerRpc(%%serverFnMeta%%, %%fn%%)`);
+-var clientRpcTemplate = babel.template.expression(`createClientRpc(%%functionId%%)`);
+-var ssrRpcManifestTemplate = babel.template.expression(`createSsrRpc(%%functionId%%)`);
+ var RuntimeCodeCache = /* @__PURE__ */ new Map();
+ function getCachedRuntimeCode(framework, type) {
+ 	let cache = RuntimeCodeCache.get(framework);
+@@ -61,23 +58,18 @@
+ }
+ /**
+ * Generates the RPC stub expression for provider files.
+-* Uses pre-compiled template for performance.
+ */
+ function generateProviderRpcStub(serverFnMeta, fn) {
+-	return serverRpcTemplate({
+-		serverFnMeta,
+-		fn
+-	});
++	// Build the wrapper without a Babel template clone and placeholder traversal.
++	return t.callExpression(t.identifier("createServerRpc"), [serverFnMeta, fn]);
+ }
+ /**
+ * Generates the RPC stub expression for caller files.
+-* Uses pre-compiled templates for performance.
+ * Note: Client and SSR callers only receive the functionId string, not the full metadata.
+ */
+ function generateCallerRpcStub(functionId, envConfig) {
+-	const functionIdLiteral = t.stringLiteral(functionId);
+-	if (envConfig.runtimeCodeType === "client") return clientRpcTemplate({ functionId: functionIdLiteral });
+-	return ssrRpcManifestTemplate({ functionId: functionIdLiteral });
++	const rpc = envConfig.runtimeCodeType === "client" ? "createClientRpc" : "createSsrRpc";
++	return t.callExpression(t.identifier(rpc), [t.stringLiteral(functionId)]);
+ }
+ /**
+ * Handles createServerFn transformations for a batch of candidates.
+diff --git a/dist/esm/start-compiler/compiler.js b/dist/esm/start-compiler/compiler.js
+--- a/dist/esm/start-compiler/compiler.js
++++ b/dist/esm/start-compiler/compiler.js
+@@ -693,7 +693,9 @@
+ 					methodChain
+ 				});
+ 			}
+-			const refIdents = findReferencedIdentifiers(ast);
++			// Scope setup still traverses every reference. The snapshot only
++			// needs declarations and can skip unrelated source branches.
++			const refIdents = findReferencedIdentifiers(ast, true);
+ 			const context = {
+ 				ast,
+ 				id,

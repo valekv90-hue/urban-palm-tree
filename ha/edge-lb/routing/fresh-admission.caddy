@@ -1,0 +1,41 @@
+# The bodyless selector can lose its connection while a lane is replaced
+# during a drain. Recheck both lanes only while selection owns the request.
+# The attempt handlers clear the flag before dispatching the original body.
+route {
+	@selection_exhausted {
+		vars edge_selection_pending 1
+		expression `{http.error.status_code} in [502, 503, 504]`
+	}
+	route @selection_exhausted {
+		vars edge_selection_pending 0
+		log_append edge_selection_rechecked true
+		log_append edge_selection_recheck_status {http.error.status_code}
+		@peer_first vars edge_phase peer-first-selection
+		vars edge_first_lane 127.0.0.1:19381
+		vars edge_other_lane 127.0.0.1:19382
+		vars @peer_first edge_first_lane 127.0.0.1:19382
+		vars @peer_first edge_other_lane 127.0.0.1:19381
+		# Ask the lane that did not just fail first. A probe that times out or
+		# breaks ends this error route, so a hung lane asked first would keep
+		# the ready one from ever being asked.
+		@peer_failed vars {rp.upstream.hostport} 127.0.0.1:19382
+		@local_failed vars {rp.upstream.hostport} 127.0.0.1:19381
+		vars @peer_failed edge_first_lane 127.0.0.1:19381
+		vars @peer_failed edge_other_lane 127.0.0.1:19382
+		vars @local_failed edge_first_lane 127.0.0.1:19382
+		vars @local_failed edge_other_lane 127.0.0.1:19381
+		@shed_lane vars_regexp edge_shed_lane .+
+		import /data/ha-routing/probe-admission.caddy {http.vars.edge_first_lane} {http.vars.edge_other_lane} /_ha/admit
+		vars edge_other_probe /_ha/admit
+		vars @shed_lane edge_other_probe /_ha/ready
+		import /data/ha-routing/probe-admission.caddy {http.vars.edge_other_lane} {http.vars.edge_first_lane} {http.vars.edge_other_probe}
+		reverse_proxy @shed_lane {http.vars.edge_shed_lane} {
+			header_up X-Vibe-Edge-Last-Lane 1
+			stream_close_delay 10m
+		}
+		header X-HA-Request-Outcome pre-dispatch
+		header X-HA-Readiness {http.vars.edge_fresh_readiness}
+		header X-HA-Readiness-Detail {http.vars.edge_fresh_readiness_detail}
+	}
+	import /data/ha-routing/unavailable.caddy
+}

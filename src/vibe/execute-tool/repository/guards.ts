@@ -1,0 +1,983 @@
+/**
+ * Pre-execution gates: revival circuit-breaker, folder restrictions, tool
+ * permission cascade, requiresConfirmation gate.
+ */
+
+import "server-only";
+
+import type {
+  DefaultFolderId,
+  ToolExecutionContext,
+} from "next-vibe/core/execution-context";
+import { hasSomeoneToAsk } from "next-vibe/core/execution-context";
+
+import { parseSkillId } from "../../agent/chat/slugify";
+import { THREAD_RENAME_ALIAS } from "../../agent/chat/threads/rename/constants";
+import {
+  getPreferredName,
+  getPreferredToolName,
+} from "../../core/core-utils/path";
+import type { CountryLanguage } from "../../core/i18n/core/config";
+import type { TranslatedKeyType } from "../../core/i18n/core/scoped-translation";
+import type { InstallationModuleId } from "../../core/installation-modules/catalog";
+import type {
+  ErrorResponseType,
+  ResponseType,
+} from "../../core/route/response.schema";
+import {
+  ErrorResponseTypes,
+  fail,
+  success,
+} from "../../core/route/response.schema";
+import type { WidgetData } from "../../core/utils/json";
+import { TOOL_HELP_ALIAS } from "../../help-tool/constants";
+import type { JwtPayloadType } from "../../identity/auth/types";
+import { OperationalOutcome } from "../../logger/operational-outcomes";
+import {
+  httpValidationEvidence,
+  withRouteFailureSource,
+} from "../../logger/security-event";
+import type { EndpointLogger } from "../../logger/types";
+import type { AiT } from "../../platforms/ai/i18n";
+import { Platform } from "../../platforms/platforms";
+import { CallbackMode, EXECUTE_TOOL_ALIAS } from "../constants";
+import type {
+  RouteExecuteRequestOutput,
+  RouteExecuteResponseOutput,
+} from "../definition";
+import { scopedTranslation as executeToolScopedTranslation } from "../i18n";
+import { asksForApproval, needsApproval } from "../needs-approval";
+import { closestNames, UNKNOWN_NAME_LIMIT } from "./closest-names";
+import { needsPaidSubstituteApproval } from "./paid-substitute";
+import { pickedMediaModelRefusal } from "./picked-media-model";
+import type { RouteExecuteContext } from "./types";
+
+/** Structurally identical to chat/settings' ToolConfigItem — redeclared here so
+ * the execute-tool type graph never pulls a full endpoint-definition module. */
+export interface ToolConfigItem {
+  toolId: string;
+  requiresConfirmation: boolean;
+}
+
+export interface ResolvedToolPermissions {
+  /** Whitelist: null = all tools allowed; array = only these may execute */
+  availableTools: ToolConfigItem[] | null;
+  /** Union of skill + favorite + folder hard-blocked tool IDs */
+  deniedToolIds: Set<string>;
+  /**
+   * Which level set the availableTools list: the run itself (ai-run/cron
+   * availableTools), the favorite, or the skill. null when unrestricted.
+   */
+  availableToolsSource?: AvailableToolsSource | null;
+}
+
+export type AvailableToolsSource = "run" | "favorite" | "skill";
+
+/** Allowed tool ids are named in the refusal row up to this list size. */
+const REFUSAL_ALLOWED_IDS_LIMIT = 20;
+/** Most tools one refusal names; the closest names come first. */
+const REFUSAL_NAMED_TOOLS_LIMIT = 20;
+
+export class ExecuteToolGuards {
+  static async requirePaidSubstituteApproval(
+    ctx: RouteExecuteContext,
+    input: Record<string, WidgetData>,
+  ): Promise<ResponseType<{
+    result: { status: string; toolName: string; hint: string };
+  }> | null> {
+    const { toolName, toolExecutionContext, logger, t, platform, user } = ctx;
+    if (
+      platform !== Platform.AI ||
+      !needsPaidSubstituteApproval(toolExecutionContext, toolName) ||
+      !(await ExecuteToolGuards.isToolCallable({
+        toolName,
+        toolExecutionContext,
+        user,
+        logger,
+      }))
+    ) {
+      return null;
+    }
+    const hint = t("executeTool.post.errors.paidSubstituteApproval.title", {
+      toolName,
+    });
+    const asked = await ExecuteToolGuards.askOrRefuse({
+      ctx,
+      input,
+      refusal: needsApproval(hint, "paid-substitute-approval"),
+    });
+    return asked.success ? success({ result: { ...asked.data, hint } }) : asked;
+  }
+
+  /**
+   * The one place where a refusal the user can lift becomes the approval card.
+   *
+   * Whoever decides about a change refuses with `needsApproval`: the Cortex
+   * store for every tool that writes files, the paid substitute rule. Nothing
+   * was changed at that point, so the call can run again once it is approved.
+   * Every other refusal, and one nobody can answer, goes back as it is.
+   */
+  static async askOrRefuse(params: {
+    ctx: RouteExecuteContext;
+    input: Record<string, WidgetData>;
+    refusal: ErrorResponseType;
+  }): Promise<ResponseType<{ status: string; toolName: string }>> {
+    const { ctx, input, refusal } = params;
+    const { toolName, toolExecutionContext, logger } = ctx;
+    if (
+      ctx.platform !== Platform.AI ||
+      toolExecutionContext.isConfirmedReExecution === true ||
+      !asksForApproval(refusal) ||
+      !hasSomeoneToAsk(toolExecutionContext)
+    ) {
+      return refusal;
+    }
+    // A call that cannot run never reaches the card: the model gets the
+    // validation error now and can correct it.
+    const { validateBeforeConfirmation } = await import("./confirm-validate");
+    const invalid = await validateBeforeConfirmation({ ctx, input });
+    return (
+      invalid ??
+      success(
+        ExecuteToolGuards.parkForConfirmation({
+          toolName,
+          input,
+          toolExecutionContext,
+          logger,
+        }),
+      )
+    );
+  }
+
+  /**
+   * Revival circuit-breaker: headless revival streams (resume-stream after a
+   * wakeUp task completed) must not create new remote WAIT dispatches — each
+   * revival would call execute-tool, create a task, wait, resume-stream again,
+   * looping forever. When dispatching to a remote instance inside a revival
+   * stream, a WAIT callbackMode is auto-upgraded to WAKE_UP so the remote task
+   * completes asynchronously and the result is injected via resume-stream.
+   * Only revival streams (isRevival=true) are upgraded, NOT all headless
+   * streams. In every other case `data` is returned unchanged.
+   */
+  static applyRevivalGuard(params: {
+    data: RouteExecuteRequestOutput;
+    toolName: string;
+    instanceId: string | undefined;
+    toolExecutionContext: ToolExecutionContext;
+    logger: EndpointLogger;
+  }): RouteExecuteRequestOutput {
+    const { data, toolName, instanceId, toolExecutionContext, logger } = params;
+
+    if (instanceId && toolExecutionContext.isRevival) {
+      const callbackMode = data.callbackMode ?? CallbackMode.WAIT;
+      if (callbackMode === CallbackMode.WAIT) {
+        logger.debug(
+          "[RouteExecute] Auto-upgrading remote WAIT to WAKE_UP in revival stream (loop prevention)",
+          { toolName, instanceId },
+        );
+        return { ...data, callbackMode: CallbackMode.WAKE_UP };
+      }
+    }
+
+    return data;
+  }
+
+  /**
+   * Folder-type restrictions: returns a fail() response when the active folder
+   * forbids the requested remote tool or callback mode, otherwise null (the
+   * call is allowed to proceed). Blocks remote tools and async callback modes
+   * for incognito/public folders (defense in depth — tools-loader also blocks
+   * these).
+   */
+  static async checkFolderRestrictions(params: {
+    data: RouteExecuteRequestOutput;
+    toolName: string;
+    instanceId: string | undefined;
+    toolExecutionContext: ToolExecutionContext;
+    logger: EndpointLogger;
+    t: AiT;
+  }): Promise<ResponseType<RouteExecuteResponseOutput> | null> {
+    const { data, toolName, instanceId, toolExecutionContext, logger, t } =
+      params;
+
+    const { FOLDER_ALLOWS_REMOTE_TOOLS, FOLDER_BLOCKED_CALLBACK_MODES } =
+      await import("../../agent/chat/config");
+
+    if (
+      instanceId &&
+      FOLDER_ALLOWS_REMOTE_TOOLS[toolExecutionContext.rootFolderId] === false
+    ) {
+      logger.warn("[RouteExecute] Remote tool blocked for restricted folder", {
+        toolName,
+        instanceId,
+        rootFolderId: toolExecutionContext.rootFolderId,
+      });
+      return withRouteFailureSource(
+        fail({
+          message: t("executeTool.post.errors.validation.title"),
+          errorType: ErrorResponseTypes.FORBIDDEN,
+        }),
+        "endpoint-access",
+        "folder-remote-tool-blocked",
+        {
+          toolName,
+          rootFolderId: toolExecutionContext.rootFolderId,
+        },
+      );
+    }
+
+    const effectiveCallbackMode = data.callbackMode ?? CallbackMode.WAIT;
+    const folderBlockedModes =
+      FOLDER_BLOCKED_CALLBACK_MODES[toolExecutionContext.rootFolderId] ?? [];
+    if (folderBlockedModes.includes(effectiveCallbackMode)) {
+      logger.warn("[RouteExecute] Blocked callbackMode for restricted folder", {
+        toolName,
+        callbackMode: effectiveCallbackMode,
+        rootFolderId: toolExecutionContext.rootFolderId,
+      });
+      return withRouteFailureSource(
+        fail({
+          message: t("executeTool.post.errors.validation.title"),
+          errorType: ErrorResponseTypes.FORBIDDEN,
+        }),
+        "endpoint-access",
+        "folder-callback-mode-blocked",
+        {
+          toolName,
+          callbackMode: effectiveCallbackMode,
+          rootFolderId: toolExecutionContext.rootFolderId,
+        },
+      );
+    }
+
+    return null;
+  }
+
+  /**
+   * Resolve the effective execute-tool permission set for a context — a thin
+   * adapter over THE central cascade (resolveAgentContext). Returns the CALLABLE
+   * superset (pinned ∪ available) + the denied union. The caller (local.ts)
+   * already holds the user + rootFolderId from the stream context.
+   */
+  static async resolveToolPermissions(params: {
+    favoriteId: string | undefined;
+    skillId: string | undefined;
+    availableToolsOverride?: ToolConfigItem[] | null;
+    pinnedToolsOverride?: ToolConfigItem[] | null;
+    user: JwtPayloadType;
+    rootFolderId: DefaultFolderId;
+    logger: EndpointLogger;
+    applyAiPreferences: boolean;
+  }): Promise<ResolvedToolPermissions> {
+    const { resolveAgentContext } =
+      await import("../../agent/skills/resolve-context");
+    const resolved = await resolveAgentContext({
+      favoriteId: params.favoriteId,
+      skillId: params.skillId,
+      availableToolsOverride: params.availableToolsOverride,
+      pinnedToolsOverride: params.pinnedToolsOverride,
+      user: params.user,
+      rootFolderId: params.rootFolderId,
+      logger: params.logger,
+      applyAiPreferences: params.applyAiPreferences,
+    });
+    const availableToolsSource: AvailableToolsSource | null =
+      resolved.availableTools === null
+        ? null
+        : params.availableToolsOverride !== null &&
+            params.availableToolsOverride !== undefined
+          ? "run"
+          : resolved.favoriteConfig?.availableTools !== null &&
+              resolved.favoriteConfig?.availableTools !== undefined
+            ? "favorite"
+            : "skill";
+    return {
+      availableTools: resolved.availableTools,
+      deniedToolIds: resolved.deniedToolIds,
+      availableToolsSource,
+    };
+  }
+
+  /**
+   * Tools to name in a refusal: the ones this user may really call, closest
+   * name first, then the default ones. Capped, because a saved list can hold
+   * every tool there is (670 names in one tool result).
+   */
+  static async callableToolNames(params: {
+    requested: string;
+    permissions: ResolvedToolPermissions;
+    rootFolderId: DefaultFolderId;
+    user: JwtPayloadType;
+    locale: CountryLanguage;
+    platform?: Platform;
+  }): Promise<string[]> {
+    const { permissions, user } = params;
+    const platform = params.platform ?? Platform.AI;
+    const [
+      { getEndpoint },
+      { permissionsRegistry },
+      { getDefaultToolIdsForFolder },
+      { readInstallationModulePolicy },
+    ] = await Promise.all([
+      import("@/generated/endpoints/endpoint"),
+      import("../../core/permissions/registry"),
+      import("../../agent/chat/constants"),
+      import("../../core/installation-modules/store.server"),
+    ]);
+    const { disabled } = await readInstallationModulePolicy();
+    const defaults =
+      platform === Platform.AI
+        ? getDefaultToolIdsForFolder(user, params.rootFolderId).map((toolId) =>
+            getPreferredName(toolId),
+          )
+        : [];
+    const listed = permissions.availableTools?.map(({ toolId }) =>
+      getPreferredName(toolId),
+    );
+    const known =
+      listed ??
+      (await ExecuteToolGuards.catalogToolNames(params, platform, disabled));
+    const ordered = new Set([
+      ...closestNames(params.requested, known),
+      ...(listed ? defaults.filter((name) => listed.includes(name)) : defaults),
+      ...(listed ?? []),
+    ]);
+    const names: string[] = [];
+    for (const name of ordered) {
+      const endpoint = await getEndpoint(name);
+      if (
+        !endpoint ||
+        ExecuteToolGuards.checkToolPermission(name, permissions) !== null ||
+        !permissionsRegistry.validateEndpointAccess(endpoint, user, platform, {
+          disabledModules: disabled,
+        }).allowed
+      ) {
+        continue;
+      }
+      if (names.length === REFUSAL_NAMED_TOOLS_LIMIT) {
+        return [...names, "…"];
+      }
+      names.push(name);
+    }
+    return names;
+  }
+
+  /** Enumerate eligible catalog names without loading the tools. */
+  private static async catalogToolNames(
+    params: { user: JwtPayloadType; locale: CountryLanguage },
+    platform: Platform,
+    disabled: ReadonlySet<InstallationModuleId>,
+  ): Promise<string[]> {
+    const [
+      { loadEndpointsMeta },
+      { filterMetaForUser },
+      { getLanguageFromLocale },
+      { permissionsRegistry },
+    ] = await Promise.all([
+      import("../../help-tool/repository/meta-loader"),
+      import("../../help-tool/repository/meta-filter"),
+      import("../../core/i18n/core/language-utils"),
+      import("../../core/permissions/registry"),
+    ]);
+    const { endpointsMeta } = await loadEndpointsMeta(
+      getLanguageFromLocale(params.locale),
+    );
+    const accessible = filterMetaForUser(
+      permissionsRegistry.filterByInstallationModules(endpointsMeta, disabled),
+      platform,
+      params.user,
+    );
+    // When names are equally close, show read operations before mutations.
+    const ordered =
+      platform === Platform.AI
+        ? accessible
+        : accessible.toSorted(
+            (left, right) =>
+              Number(right.method === "GET") - Number(left.method === "GET"),
+          );
+    return ordered.map(({ toolName }) => getPreferredName(toolName));
+  }
+
+  /**
+   * The answer to a tool name that does not exist. It names the tools this
+   * call can use: a model that guessed `bash` read "was not found", then tried
+   * eight more shell names, with run_code on its list (prod n3PyH9A2, VCl3oMio).
+   */
+  static async unknownToolMessage(params: {
+    toolName: string;
+    permissions: ResolvedToolPermissions;
+    rootFolderId: DefaultFolderId;
+    user: JwtPayloadType;
+    locale: CountryLanguage;
+    platform?: Platform;
+  }): Promise<{
+    message: TranslatedKeyType;
+    /** Callable tools whose names share a word with the guess, for the log. */
+    closestTools: string[];
+  }> {
+    const tools = await ExecuteToolGuards.callableToolNames({
+      ...params,
+      requested: params.toolName,
+    });
+    const { t } = executeToolScopedTranslation.scopedT(params.locale);
+    const toolName = params.toolName.trim().slice(0, UNKNOWN_NAME_LIMIT);
+    const others = tools.filter((name) => name !== EXECUTE_TOOL_ALIAS);
+    const closestTools = closestNames(params.toolName, others);
+    const canDiscover =
+      ExecuteToolGuards.checkToolPermission(
+        TOOL_HELP_ALIAS,
+        params.permissions,
+      ) === null;
+    if (!canDiscover) {
+      return {
+        closestTools,
+        message:
+          others.length > 0
+            ? t("errors.toolCatalogMissWithAvailableTools", {
+                toolName,
+                tools: others.join(", "),
+              })
+            : t("errors.toolCatalogMissWithoutDiscovery", { toolName }),
+      };
+    }
+    return {
+      closestTools,
+      message:
+        others.length > 0
+          ? t("errors.toolCatalogMissWithTools", {
+              toolName,
+              tools: others.join(", "),
+              toolHelp: TOOL_HELP_ALIAS,
+            })
+          : t("errors.toolCatalogMiss", {
+              toolName,
+              toolHelp: TOOL_HELP_ALIAS,
+            }),
+    };
+  }
+
+  /**
+   * Whether the model behind this context may call `toolName`: the same
+   * cascade the execute-tool preflight applies. Error texts and hints check
+   * it before naming a tool, so they never send the model to a tool the run
+   * cannot call (prod 4lqjeENzXa8CyxNb: cortex-read said "list it with
+   * cortex-list" to a cron whose list leaves cortex-list out). The tool's
+   * own roles count too: the route refuses them after the cascade allowed
+   * the call (prod 2026-12-19 sBcS8kYM: guests were sent to run_code, a
+   * customer tool, and got 403).
+   */
+  static async isToolCallable(params: {
+    toolName: string;
+    toolExecutionContext: ToolExecutionContext;
+    user: JwtPayloadType;
+    logger: EndpointLogger;
+  }): Promise<boolean> {
+    const [
+      { getEndpoint },
+      { permissionsRegistry },
+      { readInstallationModulePolicy },
+    ] = await Promise.all([
+      import("@/generated/endpoints/endpoint"),
+      import("../../core/permissions/registry"),
+      import("../../core/installation-modules/store.server"),
+    ]);
+    const [endpoint, { disabled }] = await Promise.all([
+      getEndpoint(params.toolName),
+      readInstallationModulePolicy(),
+    ]);
+    if (
+      endpoint &&
+      !permissionsRegistry.validateEndpointAccess(
+        endpoint,
+        params.user,
+        Platform.AI,
+        {
+          disabledModules: disabled,
+        },
+      ).allowed
+    ) {
+      return false;
+    }
+    const tec = params.toolExecutionContext;
+    const permissions = await ExecuteToolGuards.resolveToolPermissions({
+      favoriteId: tec.favoriteId,
+      skillId: tec.skillId,
+      availableToolsOverride: tec.availableToolsOverride,
+      pinnedToolsOverride: tec.pinnedToolsOverride,
+      user: params.user,
+      rootFolderId: tec.rootFolderId,
+      logger: params.logger,
+      applyAiPreferences: true,
+    });
+    return (
+      ExecuteToolGuards.checkToolPermission(params.toolName, permissions) ===
+      null
+    );
+  }
+
+  /**
+   * Check whether a specific toolName may be CALLED. `availableTools` is the
+   * truth: the resolved callable set for this context. `availableTools === null`
+   * means ALL tools for the caller's role are callable (no skill/favorite
+   * restriction). When non-null, the tool must be in it. `deniedToolIds` always
+   * subtracts. The endpoint's own `allowedRoles` filters on top separately (the
+   * route layer). Returns null if permitted, else an error reason.
+   */
+  static checkToolPermission(
+    toolName: string,
+    permissions: ResolvedToolPermissions,
+  ): "denied" | "not_in_whitelist" | null {
+    const preferred = getPreferredName(toolName);
+
+    if (
+      permissions.deniedToolIds.has(toolName) ||
+      permissions.deniedToolIds.has(preferred)
+    ) {
+      return "denied";
+    }
+
+    if (permissions.availableTools !== null) {
+      const allowed = permissions.availableTools.some(
+        (t) =>
+          t.toolId === toolName ||
+          t.toolId === preferred ||
+          getPreferredName(t.toolId) === preferred,
+      );
+      if (!allowed) {
+        return "not_in_whitelist";
+      }
+    }
+
+    return null;
+  }
+
+  /**
+   * requiresConfirmation gate — applies to the TARGET tool uniformly, wherever
+   * it runs (local execute AND remote dispatch). When the target requires
+   * confirmation (endpoint definition or the favorite/skill/request confirmation
+   * cascade) and this call is not already confirmed, the tool must NOT run:
+   * the pending tool message is flipped to waitingForConfirmation and the stream
+   * aborts at finish-step (TOOL_CONFIRMATION); phase-2 re-executes confirmed.
+   *
+   * Skipped for plain headless callers (MCP/CLI/cron — no confirmation UI;
+   * the mechanism is stream-only), but NOT for ws-provider receiver loops
+   * (relayReceiver): those mirror a live session whose originator has the UI.
+   *
+   * Returns the waiting placeholder when the gate fires, null to proceed.
+   */
+  static async applyConfirmationGate(params: {
+    toolName: string;
+    data: { callbackMode?: string | null };
+    /** The checked arguments. Unset: the card keeps what the model wrote. */
+    input?: Record<string, WidgetData>;
+    toolExecutionContext: ToolExecutionContext;
+    logger: EndpointLogger;
+  }): Promise<{ status: string; toolName: string } | null> {
+    const { toolName, input, toolExecutionContext, logger } = params;
+    if (!(await ExecuteToolGuards.isConfirmationRequired(params))) {
+      return null;
+    }
+    return ExecuteToolGuards.parkForConfirmation({
+      toolName,
+      input,
+      toolExecutionContext,
+      logger,
+    });
+  }
+
+  /**
+   * Make this call wait for the user: the tool result handler builds the final
+   * tool call from the pending entry, so the entry has to say it waits. The
+   * stream stops at the end of this step, before the model answers.
+   *
+   * The entry also takes the arguments that were checked. A tool the model
+   * calls by name keeps its own words there, like the bare name of a picture:
+   * the person confirmed, and only then the call failed on it.
+   */
+  static parkForConfirmation(params: {
+    toolName: string;
+    input?: Record<string, WidgetData>;
+    toolExecutionContext: ToolExecutionContext;
+    logger: EndpointLogger;
+  }): { status: string; toolName: string } {
+    const { toolName, input, toolExecutionContext, logger } = params;
+    logger.debug("[RouteExecute] Parking tool call for confirmation", {
+      toolName,
+    });
+    const callerToolCallId = toolExecutionContext.callerToolCallId;
+    if (callerToolCallId && toolExecutionContext.pendingToolMessages) {
+      const pending =
+        toolExecutionContext.pendingToolMessages.get(callerToolCallId);
+      if (pending?.toolCallData) {
+        const call = pending.toolCallData.toolCall;
+        pending.toolCallData.toolCall = {
+          ...call,
+          ...(input &&
+            call &&
+            call.toolName !== EXECUTE_TOOL_ALIAS &&
+            JSON.stringify(input) !== JSON.stringify(call.args) && {
+              args: input,
+              rawArgs: call.rawArgs ?? call.args,
+            }),
+          requiresConfirmation: true,
+          waitingForConfirmation: true,
+          isConfirmed: false,
+        };
+      }
+    }
+    toolExecutionContext.stepHasToolsAwaitingConfirmation = true;
+    return { status: "waiting_for_confirmation", toolName };
+  }
+
+  /**
+   * Whether the requiresConfirmation gate fires for this call (no side
+   * effects). See applyConfirmationGate.
+   */
+  static async isConfirmationRequired(params: {
+    toolName: string;
+    data: { callbackMode?: string | null };
+    toolExecutionContext: ToolExecutionContext;
+    logger: EndpointLogger;
+  }): Promise<boolean> {
+    const { toolName, data, toolExecutionContext, logger } = params;
+    if (
+      data.callbackMode === "approve" ||
+      toolExecutionContext.isConfirmedReExecution === true ||
+      !hasSomeoneToAsk(toolExecutionContext)
+    ) {
+      return false;
+    }
+    // A route left out of this server build (bundle-ignored, e.g. builder /
+    // check) has no loadable definition here either: getEndpoint would throw
+    // "Cannot find package". Nothing to confirm; the executor answers it.
+    const { isRouteExcludedFromBuild } =
+      await import("@/generated/routes/handlers");
+    if (isRouteExcludedFromBuild(toolName)) {
+      return false;
+    }
+    const { getEndpoint } = await import("@/generated/endpoints/endpoint");
+    const targetEndpoint = await getEndpoint(toolName);
+    const contextRequiresConfirmation =
+      toolExecutionContext.confirmationOverrides?.some(
+        (o) =>
+          o.requiresConfirmation &&
+          (o.toolId === toolName ||
+            (targetEndpoint
+              ? o.toolId === getPreferredName(toolName) ||
+                getPreferredName(o.toolId) === getPreferredName(toolName)
+              : false)),
+      ) ?? false;
+    logger.debug("[RouteExecute] Confirmation gate evaluated", {
+      toolName,
+      headless: toolExecutionContext.headless,
+      relayReceiver: toolExecutionContext.relayReceiver,
+      overrideCount: toolExecutionContext.confirmationOverrides?.length ?? 0,
+      overrideToolIds:
+        toolExecutionContext.confirmationOverrides
+          ?.filter((o) => o.requiresConfirmation)
+          .map((o) => o.toolId)
+          .join(",") ?? "",
+      endpointRequiresConfirmation:
+        targetEndpoint?.requiresConfirmation === true,
+      contextRequiresConfirmation,
+    });
+    return (
+      targetEndpoint?.requiresConfirmation === true ||
+      contextRequiresConfirmation
+    );
+  }
+
+  /**
+   * The whole pre-execution gate for a local call, in one entry point: the
+   * permission cascade followed by the requiresConfirmation gate.
+   *
+   * Both gates need an agent context to mean anything — the cascade reads
+   * favoriteId/skillId, and the confirmation gate returns early for a plain
+   * headless caller because confirmation is a stream-only mechanism. Bundling
+   * them here keeps ./local.ts down to one call, so a deployment with neither
+   * favorites/skills nor a confirmation UI declines this module rather than
+   * editing two inline blocks out of the execution path.
+   *
+   * Returns a response to short-circuit with, or null to proceed to execution.
+   * Ordering is load-bearing and unchanged: permissions first (a denied tool
+   * must never reach the confirmation UI), confirmation second.
+   */
+  static async preflight(params: {
+    ctx: RouteExecuteContext;
+    callbackMode: string | null | undefined;
+    instanceId: string | undefined;
+    /** The target's input: validated before a call is parked for approval. */
+    input: Record<string, WidgetData>;
+  }): Promise<ResponseType<WidgetData> | null> {
+    const { ctx, callbackMode, instanceId, input } = params;
+    const { toolName, user, logger, t, toolExecutionContext } = ctx;
+
+    // Resolve the callable tool set (pinned ∪ available) + denied via THE central
+    // cascade (favorite → skill → NO_SKILL/role defaults). Uses the toolExecutionContext's
+    // favoriteId/skillId set by the AI loop that called us; folder blocks fold in.
+    const permissions = await ExecuteToolGuards.resolveToolPermissions({
+      favoriteId: toolExecutionContext.favoriteId,
+      skillId: toolExecutionContext.skillId,
+      availableToolsOverride: toolExecutionContext.availableToolsOverride,
+      pinnedToolsOverride: toolExecutionContext.pinnedToolsOverride,
+      user,
+      rootFolderId: toolExecutionContext.rootFolderId,
+      logger,
+      applyAiPreferences: ctx.platform === Platform.AI,
+    });
+
+    const permissionBlock = ExecuteToolGuards.checkToolPermission(
+      toolName,
+      permissions,
+    );
+    if (permissionBlock !== null) {
+      // Usually the model asking for a tool it is not allowed, but this is
+      // also how a platform-instructed call blocked by a whitelist shows up
+      // (the rename-thread bug) - keep it visible at warn.
+      const { FOLDER_DENIED_TOOL_IDS } =
+        await import("../../agent/chat/config");
+      const canonicalToolName = getPreferredName(toolName);
+      const { getEndpoint } = await import("@/generated/endpoints/endpoint");
+      const target = await getEndpoint(canonicalToolName).catch(
+        () => undefined,
+      );
+      // A model on its own initiative asking for a tool the user's favorite,
+      // skill or folder explicitly denies got the tool-denied result naming
+      // the way out (prod zD8GL2JoW785_Wk1: cortex-write denied by the
+      // user's settings). That is the setting working, counted. Platform
+      // instructed tools (rename-thread), whitelist misses and non-AI
+      // callers stay warnings.
+      const modelAskedDeniedTool =
+        ctx.platform === Platform.AI &&
+        permissionBlock === "denied" &&
+        canonicalToolName !== THREAD_RENAME_ALIAS;
+      const logMessage = modelAskedDeniedTool
+        ? OperationalOutcome.MODEL_DENIED_TOOL_REFUSED
+        : "[RouteExecute] execute-tool denied by permission cascade";
+      const logContext = {
+        targetAlias: target ? getPreferredToolName(target) : "[unrecognized]",
+        targetRequiredRoles: target?.allowedRoles ?? null,
+        targetLookupFailed: target === undefined,
+        callerPlatform: ctx.platform,
+        callerRoles: user.roles,
+        ...httpValidationEvidence(logger),
+        toolName,
+        canonicalToolName,
+        folderDeniesTarget: (
+          FOLDER_DENIED_TOOL_IDS[toolExecutionContext.rootFolderId] ?? []
+        ).some((id) => getPreferredName(id) === canonicalToolName),
+        headless: toolExecutionContext.headless === true,
+        reason: permissionBlock,
+        rootFolderId: toolExecutionContext.rootFolderId,
+        isPublic: user.isPublic,
+        hasFavorite: Boolean(toolExecutionContext.favoriteId),
+        hasSkill: Boolean(toolExecutionContext.skillId),
+        // Which skill's whitelist missed: tells a prompt fragment naming a
+        // tool the skill leaves out from a model guessing one (prod
+        // 2026-12-18 RmQEpIvCykGcXWwQ: fetch-url asked 12 times in a minute).
+        skillId: toolExecutionContext.skillId ?? null,
+        deniedToolIds: [...permissions.deniedToolIds],
+        whitelistSize: permissions.availableTools?.length ?? null,
+        // Who set the list (run-level availableTools from ai-run/cron, the
+        // favorite, or the skill) and, when short, what it holds: a cron
+        // whose list leaves out a tool its prompt names is then readable
+        // from the row alone (prod 4lqjeENzXa8CyxNb: thea cron, 8 tools).
+        whitelistSource: permissions.availableToolsSource ?? null,
+        allowedToolIds:
+          permissions.availableTools &&
+          permissions.availableTools.length <= REFUSAL_ALLOWED_IDS_LIMIT
+            ? permissions.availableTools.map((tool) =>
+                getPreferredName(tool.toolId),
+              )
+            : null,
+      };
+      if (modelAskedDeniedTool) {
+        logger.info(logMessage, logContext);
+      } else {
+        logger.warn(logMessage, logContext);
+      }
+      // The message is the model's tool result: a bare "Forbidden" gave it
+      // nothing to correct, so incognito turns kept wrapping rename-thread in
+      // execute-tool (2026-11-14 23:41). Name the tool and the way out.
+      // A whitelist miss names the skill whose list missed. The refusal stays
+      // in the thread history, and "not available in this thread" made a
+      // later turn under a different skill refuse the same tool without
+      // calling it (T-146: coder refused contact-form, the user switched to
+      // researcher, the model repeated the refusal).
+      // A run-level list (ai-run/cron) names the run instead: switching
+      // skills does not change it.
+      const whitelistMiss = permissionBlock === "not_in_whitelist";
+      const refusedSkill =
+        whitelistMiss &&
+        permissions.availableToolsSource !== "run" &&
+        toolExecutionContext.skillId
+          ? parseSkillId(toolExecutionContext.skillId).skillId
+          : null;
+      // A name no tool has is a guess, not a switched-off tool: "turn it on"
+      // would send the user looking for something that does not exist.
+      const unknownTool =
+        whitelistMiss && target === null && !toolName.includes("__");
+      const denialCode = unknownTool
+        ? "tool-route-not-in-local-catalog"
+        : permissionBlock === "denied"
+          ? "tool-permission-denied"
+          : permissions.availableToolsSource === "run"
+            ? "tool-not-in-run-whitelist"
+            : "tool-not-in-whitelist";
+      // "The tools in your tool list" did not say which: a chat that ran under
+      // a skill with ai-run was switched to a coding skill without it, and the
+      // model repeated its own earlier calls (prod 2026-12-27 dsGwBI21).
+      const tools =
+        whitelistMiss && !unknownTool
+          ? (
+              await ExecuteToolGuards.callableToolNames({
+                requested: toolName,
+                permissions,
+                rootFolderId: toolExecutionContext.rootFolderId,
+                user,
+                locale: ctx.locale,
+              })
+            ).join(", ")
+          : "";
+      const unknown = unknownTool
+        ? await ExecuteToolGuards.unknownToolMessage({
+            toolName,
+            permissions,
+            platform: ctx.platform,
+            rootFolderId: toolExecutionContext.rootFolderId,
+            user,
+            locale: ctx.locale,
+          })
+        : null;
+      return withRouteFailureSource(
+        fail({
+          message: unknown
+            ? unknown.message
+            : tools && permissions.availableToolsSource === "run"
+              ? t("executeTool.post.errors.toolNotInRun.title", {
+                  toolName,
+                  tools,
+                })
+              : tools && refusedSkill
+                ? t(
+                    // Name the list that decided, or the user edits the skill
+                    // while their own saved copy keeps refusing.
+                    permissions.availableToolsSource === "favorite"
+                      ? "executeTool.post.errors.toolNotInSlot.title"
+                      : "executeTool.post.errors.toolNotInSkill.title",
+                    { toolName, skill: refusedSkill, tools },
+                  )
+                : t("executeTool.post.errors.toolDeniedHere.title", {
+                    toolName,
+                  }),
+          errorType: unknownTool
+            ? ErrorResponseTypes.INVALID_REQUEST_ERROR
+            : ErrorResponseTypes.FORBIDDEN,
+        }),
+        "endpoint-access",
+        denialCode,
+        {
+          ...(unknown && { closestTools: unknown.closestTools }),
+          canonicalToolName,
+          reason: permissionBlock,
+          rootFolderId: toolExecutionContext.rootFolderId,
+          folderDeniesTarget: logContext.folderDeniesTarget,
+          isPublic: user.isPublic,
+          headless: toolExecutionContext.headless === true,
+          hasFavorite: Boolean(toolExecutionContext.favoriteId),
+          hasSkill: Boolean(toolExecutionContext.skillId),
+          skillId: toolExecutionContext.skillId ?? null,
+          whitelistSource: permissions.availableToolsSource ?? null,
+          whitelistSize: permissions.availableTools?.length ?? null,
+        },
+      );
+    }
+
+    // Enforce skill tool guardrails + protected Cortex file/folder gates for AI calls.
+    // Runs after tool permission cascade and before the normal confirmation gate.
+    if (ctx.platform === Platform.AI) {
+      const { evaluateToolGuardrails } = await import("./skill-guardrails");
+      const guardrailResult = await evaluateToolGuardrails({
+        toolName,
+        input,
+        user,
+        locale: ctx.locale,
+        toolExecutionContext,
+        logger,
+        t,
+      });
+      if (guardrailResult.kind === "block") {
+        return await ExecuteToolGuards.askOrRefuse({
+          ctx,
+          input,
+          refusal: guardrailResult.response,
+        });
+      }
+      const otherModel = await pickedMediaModelRefusal({
+        toolName,
+        input,
+        toolExecutionContext,
+        user,
+        logger,
+        t,
+      });
+      if (otherModel) {
+        return await ExecuteToolGuards.askOrRefuse({
+          ctx,
+          input,
+          refusal: otherModel,
+        });
+      }
+    }
+
+    // Enforce requiresConfirmation for the TARGET tool — shared gate with the
+    // remote dispatch path: the endpoint definition AND the per-context
+    // confirmation cascade both apply uniformly wherever the tool would run.
+    if (!instanceId) {
+      const gateParams = {
+        toolName,
+        data: { callbackMode },
+        toolExecutionContext,
+        logger,
+      };
+      // A call that cannot run never reaches the confirmation dialog: the
+      // model gets the validation error now (approving it could only fail).
+      if (await ExecuteToolGuards.isConfirmationRequired(gateParams)) {
+        const { validateBeforeConfirmation } =
+          await import("./confirm-validate");
+        const invalid = await validateBeforeConfirmation({ ctx, input });
+        if (invalid) {
+          logger.debug(
+            "[RouteExecute] Gated call failed validation - not parked for confirmation",
+            { toolName },
+          );
+          return invalid;
+        }
+      }
+      const gate = await ExecuteToolGuards.applyConfirmationGate({
+        ...gateParams,
+        input,
+      });
+      if (gate) {
+        return success(gate);
+      }
+    }
+
+    return null;
+  }
+
+  private static normalizeItems(
+    items:
+      | Array<{ toolId: string; requiresConfirmation?: boolean | null }>
+      | null
+      | undefined,
+  ): ToolConfigItem[] | null {
+    if (!items) {
+      return null;
+    }
+    return items.map((item) => ({
+      toolId: item.toolId,
+      requiresConfirmation: item.requiresConfirmation ?? false,
+    }));
+  }
+}

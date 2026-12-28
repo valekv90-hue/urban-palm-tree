@@ -1,0 +1,171 @@
+import type { translations as enTranslations } from "../en";
+
+export const translations: typeof enTranslations = {
+  nav: {
+    home: "Início",
+  },
+  breadcrumb: "Ajuda",
+  meta: {
+    contact: {
+      title: "Ajuda do {{appName}}: créditos, chat e API",
+      description:
+        "Saiba como usar seus créditos, começar um chat sem censura e encontrar a chave de API. Ainda com dúvidas? Fale com o suporte.",
+      category: "Suporte",
+      imageAlt: "Central de ajuda do {{appName}}",
+      keywords:
+        "ajuda {{appName}}, FAQ {{appName}}, suporte chat de IA, ajuda IA sem censura, créditos de IA, acesso à API de IA",
+      ogTitle: "Central de ajuda IA sem censura | {{appName}}",
+      ogDescription:
+        "Respostas rápidas sobre modelos de IA sem censura, créditos grátis, privacidade, API e self-hosting.",
+      twitterTitle: "Central de ajuda IA sem censura | {{appName}}",
+      twitterDescription:
+        "Respostas sobre IA sem censura, créditos grátis, API e suporte direto.",
+    },
+  },
+  pages: {
+    help: {
+      title: "Como podemos ajudar?",
+      subtitle:
+        "Primeiro, respostas rápidas. Guias para ir a fundo. E uma pessoa de verdade quando você precisar.",
+      topics: {
+        title: "Encontre o caminho",
+        models: {
+          title: "Modelos",
+          body: "Compare {{modelCount}} modelos de chat por preço, contexto e nível de censura.",
+        },
+        uncensored: {
+          title: "Chat de IA sem censura",
+          body: "Quais modelos sem censura respondem direto, e como começar.",
+        },
+        skills: {
+          title: "Skills",
+          body: "Especialistas e personagens prontos. Ou crie os seus.",
+        },
+        studio: {
+          title: "Media Studio",
+          body: "Imagens, vídeo, música, voz e transcrição em um só lugar.",
+        },
+        pricing: {
+          title: "Planos e créditos",
+          body: "O que cada plano inclui, como os créditos funcionam e como recarregar.",
+        },
+        api: {
+          title: "Documentação da API",
+          body: "Endpoints compatíveis com OpenAI e Anthropic, com exemplos prontos para copiar.",
+        },
+        selfHost: {
+          title: "Self-hosting",
+          body: "Rode sua própria instância a partir do código aberto.",
+        },
+        security: {
+          title: "Segurança e dados",
+          body: "Hospedagem na Alemanha, criptografia em trânsito, status em repouso e DPA.",
+        },
+      },
+      directSupport: {
+        title: "Suporte direto",
+        footerLabel: "Ajuda e suporte",
+        note: "O formulário e o e-mail chegam direto à nossa equipe, junto com o Discord para a comunidade. Não oferecemos chat ao vivo nem suporte por telefone.",
+        formCta: "Enviar mensagem",
+        statusCta: "Status do serviço",
+      },
+      info: {
+        title: "Ainda com dúvida? Fale com a gente",
+        intro:
+          "Mande uma mensagem abaixo ou fale direto com a gente. Lemos cada pedido.",
+        supportEmail: "E-mail de suporte",
+        discord: "Discord",
+        discordUrl: "Entre na nossa comunidade no Discord",
+      },
+      notAllowed: {
+        title: "O que não é permitido",
+        intro:
+          "Não adicionamos filtros próprios, e conteúdo ofensivo mas legal é permitido. Isto é ilegal com qualquer modelo e proibido no {{appName}}:",
+        items: {
+          csam: "Conteúdo sexual envolvendo menores em qualquer forma, inclusive desenhos, ficção ou imagens feitas por IA.",
+          intimate:
+            "Imagens, vídeos ou áudios íntimos ou sexuais de uma pessoa real sem o consentimento dela, incluindo deepfakes.",
+          deepfakes:
+            "Imagens falsas ou clones de voz de pessoas reais apresentados como verdadeiros para enganar, difamar, assediar ou chantagear.",
+          impersonation:
+            "Fingir ser uma pessoa, empresa ou autoridade real para aplicar golpes ou phishing.",
+          otherLaw:
+            "Qualquer outro uso que viole a lei, por exemplo incitar a violência.",
+        },
+        consequences:
+          "Se ficarmos sabendo, podemos remover o conteúdo e encerrar a conta sem aviso. Quando a lei exige, principalmente em casos de material de abuso sexual infantil, denunciamos às autoridades.",
+        link: "Todas as regras nos nossos Termos de Uso",
+      },
+      guides: {
+        title: "Guias mais lidos",
+      },
+      faq: {
+        title: "Perguntas frequentes",
+        more: "Saiba mais",
+        questions: {
+          q1: {
+            question: "O que é o {{appName}}?",
+            answer:
+              "O {{appName}} é uma plataforma de chat com IA com {{modelCount}} modelos: populares, abertos e sem censura. Você escolhe o modelo e, com ele, quanto filtro quer. E ainda tem skills, pastas, geração de mídia e uma API.",
+          },
+          q2: {
+            question: "Quais formas de pagamento vocês aceitam?",
+            answer:
+              "Cartão via Whop e cripto (Bitcoin, Ethereum, stablecoins) via NOWPayments. Os planos começam em {{subscriptionPrice}} por mês. Pacotes de créditos são uma recarga para quem tem assinatura.",
+          },
+          q3: {
+            question: "Como funciona o sistema de créditos?",
+            answer:
+              "Cada uso de um modelo custa créditos. Os créditos grátis servem para começar. Na cobrança mensal, cada pagamento adiciona créditos: {{subscriptionPrice}} por {{subscriptionCredits}}, {{plusPrice}} por {{plusCredits}}, {{proPrice}} por {{proCredits}}, {{ultraPrice}} por {{ultraCredits}}. Precisa de mais? Assinantes recarregam com pacotes de créditos ({{packPrice}} por {{packCredits}} créditos). Créditos de pacote nunca expiram e valem para todos os {{modelCount}} modelos de IA.",
+          },
+          q4: {
+            question: "Meus dados ficam privados e seguros?",
+            answer:
+              "Pastas privadas só você vê. O modo anônimo não guarda o histórico do chat nos nossos servidores, mas os arquivos de mídia gerados continuam salvos lá. Nas Configurações, você exporta todos os seus dados ou exclui sua conta e os dados pessoais ligados a ela. Nunca vendemos seus dados.",
+          },
+          q5: {
+            question: "Posso testar sem criar conta?",
+            answer:
+              "Pode. Visitantes ganham até {{freeCreditsGuest}} créditos grátis por mês. Uma conta grátis e verificada aumenta isso para {{freeCreditsSignedIn}}, e uma inscrição confirmada na newsletter para {{freeCreditsMax}}.",
+          },
+          q6: {
+            question:
+              "Qual é a diferença entre modelos abliterados e sem censura?",
+            answer:
+              "Modelos abliterados são modelos populares sem o comportamento de recusa, então respondem em vez de desconversar. O Uncensored LM é diferente: ele foi treinado com livros e documentos banidos da internet mainstream, o que resulta em um modelo com opiniões políticas contrárias.",
+          },
+          longChats: {
+            question: "Como guardo uma conversa longa ou uma campanha?",
+            answer:
+              "Comece na pasta Privada para salvar a conversa na sua conta. As conversas no modo anônimo ficam no navegador que você usou. Baixe uma cópia antes de limpar os dados do site ou trocar de navegador. No menu da conversa, escolha Exportar e depois Markdown (legível) ou JSON (todos os dados). Quando a IA resumir mensagens antigas, você ainda pode ler as originais na conversa. Mantenha um diário da campanha na seção Documentos do Cortex. Peça à IA para lê-lo no início de cada sessão e atualizá-lo no final. Você também pode aumentar o limite da memória da conversa de um favorito ou de uma habilidade personalizada até o limite do modelo. Enviar mais histórico pode aumentar o custo de cada resposta.",
+          },
+          q7: {
+            question: "Como consigo acesso à API?",
+            answer:
+              "As chaves de API são liberadas com sua primeira compra, seja um plano ou um pacote de créditos. Créditos grátis não liberam a API. Depois, crie uma chave na sua conta e aponte qualquer cliente OpenAI ou Anthropic para a nossa URL base.",
+          },
+          q8: {
+            question: "Posso rodar o {{appName}} no meu próprio servidor?",
+            answer:
+              "Pode. O código é aberto. Clone o repositório, rode bun i e vibe dev e conclua a configuração no navegador. Você pode conectar sua instância à sua conta {{appName}}.",
+          },
+          q9: {
+            question: "A IA consegue trabalhar sozinha, como o Codex?",
+            answer:
+              "Consegue. No chat, ela executa até {{steps}} passos de ferramentas por turno sem parar para perguntar: pesquisa na web, lê páginas, salva nas suas memórias e documentos e gera imagens ou vídeos. Ajuste o limite de {{minSteps}} a {{maxSteps}} nas configurações do chat. O Autopilot roda sessões agendadas no seu trabalho em aberto enquanto você está fora. Para código, uma instância self-hosted repassa tarefas ao Claude Code, Codex ou OpenCode na sua própria máquina.",
+          },
+          q10: {
+            question: "Por que às vezes a resposta demora?",
+            answer:
+              "Alguns modelos pensam antes de escrever, e modelos grandes em provedores lotados respondem mais devagar. Enquanto o modelo trabalha, o chat mostra “Pensando…” ou “Recebendo resposta…”, então você sabe que ele continua. Se um provedor estiver sobrecarregado ou sem cota, tentamos de novo automaticamente. Se a conexão com o provedor cair, você vê na hora uma mensagem clara e pode tentar de novo ou trocar de modelo. O que já foi feito fica salvo. Quer velocidade? Escolha um modelo menor.",
+          },
+          q11: {
+            question: "Existe aplicativo móvel?",
+            answer:
+              "O {{appName}} funciona em qualquer navegador móvel no iOS e Android, com o mesmo chat, Media Studio e recursos da conta. Atualmente não há aplicativo publicado na App Store nem no Google Play. O repositório open source next-vibe inclui um alvo móvel Expo / React Native em beta que desenvolvedores podem compilar a partir do código-fonte.",
+          },
+        },
+      },
+    },
+  },
+};

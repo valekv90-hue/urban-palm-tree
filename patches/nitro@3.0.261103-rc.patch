@@ -1,0 +1,184 @@
+diff --git a/dist/runtime/internal/vite/dev-worker.mjs b/dist/runtime/internal/vite/dev-worker.mjs
+--- a/dist/runtime/internal/vite/dev-worker.mjs
++++ b/dist/runtime/internal/vite/dev-worker.mjs
+@@ -88,7 +88,11 @@
+       : new ESModulesEvaluator();
+     const debug =
+       typeof process !== "undefined" && process.env?.NITRO_DEBUG ? console.debug : undefined;
+-    this.runner = new ModuleRunner({ transport }, evaluator, debug);
++    this.runner = new ModuleRunner(
++      { transport, explicitEvaluationInvalidation: true },
++      evaluator,
++      debug,
++    );
+ 
+     this.reload();
+   }
+@@ -100,7 +104,11 @@
+   // every file collected meanwhile.
+   reload(file) {
+     const pending = (this.pendingReload ??= { files: new Set(), all: false });
+-    if (file) {
++    if (Array.isArray(file)) {
++      for (const entry of file) {
++        pending.files.add(entry);
++      }
++    } else if (file) {
+       pending.files.add(file);
+     } else {
+       pending.all = true;
+@@ -116,14 +124,27 @@
+         return;
+       }
+       try {
++        // A request can be assembling TanStack's lazy route tree while the
++        // next entry reloads. Its remaining imports must finish before we
++        // retire their generation, or both trees can mutate the same routes.
++        for (;;) {
++          const pendingRoutes = [];
++          for (const mod of this.runner.evaluatedModules.idToModuleMap.values()) {
++            if (!mod.evaluated && mod.promise && mod.file.endsWith("/routeTree.gen.ts")) {
++              pendingRoutes.push(mod.promise);
++            }
++          }
++          if (!pendingRoutes.length) {
++            break;
++          }
++          await Promise.allSettled(pendingRoutes);
++        }
+         if (all) {
+           // Nothing to scope the reload to (added or removed handlers): drop
+           // every evaluation, the same way Vite's own full-reload handler does.
+-          this.runner.evaluatedModules.clear();
++          this.runner.invalidateEvaluations();
+         } else {
+-          for (const file of files) {
+-            this.invalidateFile(file);
+-          }
++          this.invalidateFiles(files);
+         }
+         this.entry = await this.runner.import(this.entryPath);
+         this.entryError = undefined;
+@@ -137,28 +158,42 @@
+     return queuedReload;
+   }
+ 
+-  // Drops the evaluations of `file` and of everything importing it, so the next
+-  // import re-evaluates them. Vite already invalidates them on the server, but
+-  // a plugin that crawls (and re-transforms) a module's dependencies can
+-  // repopulate their transform result before the runner re-fetches them, and
+-  // `fetchModule` then answers `{cache: true}` and the stale evaluation is kept.
+-  // Modules the change cannot affect keep their state (and their singletons).
+-  invalidateFile(file) {
++  // Retire changed files and their importers together. The host's transform
++  // cache and the worker's evaluation cache have separate lifetimes.
++  invalidateFiles(files) {
+     const { evaluatedModules } = this.runner;
+-    const seen = new Set();
+-    const invalidate = (mod) => {
+-      if (!mod || seen.has(mod.id)) {
++    const affected = new Set();
++    const collect = (mod) => {
++      if (!mod || affected.has(mod)) {
+         return;
+       }
+-      seen.add(mod.id);
++      affected.add(mod);
+       for (const importer of mod.importers) {
+-        invalidate(evaluatedModules.getModuleById(importer));
++        collect(evaluatedModules.getModuleById(importer));
+       }
+-      evaluatedModules.invalidateModule(mod);
+     };
+-    for (const mod of evaluatedModules.getModulesByFile(file) || []) {
+-      invalidate(mod);
++    for (const file of files) {
++      for (const mod of evaluatedModules.getModulesByFile(file) || []) {
++        collect(mod);
++      }
+     }
++
++    // TanStack builds its generated tree by mutating the imported Route instances.
++    // Keep those instances together so a reload cannot re-parent routes still in
++    // use by requests running with the previous tree.
++    for (const mod of affected) {
++      if (!mod.file.endsWith("/routeTree.gen.ts")) {
++        continue;
++      }
++      const routesDirectory = mod.file.slice(0, -"routeTree.gen.ts".length) + "routes/";
++      for (const id of mod.imports) {
++        const route = evaluatedModules.getModuleById(id);
++        if (route?.file.startsWith(routesDirectory)) {
++          collect(route);
++        }
++      }
++    }
++    this.runner.invalidateEvaluations(affected);
+   }
+ 
+   // Whether `file` is part of this environment's evaluated module graph.
+@@ -201,6 +236,11 @@
+         );
+         break;
+       }
++      // Once a live entry exists, serve the snapshot that includes the reload
++      // this request waited on instead of starving behind subsequent edits.
++      if (this.entry && !this.entryError) {
++        break;
++      }
+     }
+     if (this.entryError) {
+       throw this.entryError;
+@@ -241,11 +281,24 @@
+   try {
+     const viteEnv = payload?.viteEnv;
+     // Vite sends platform paths, the evaluated modules are keyed by posix ones.
+-    const triggeredBy = payload?.triggeredBy?.replace(/\\/g, "/");
++    const rawFiles = Array.isArray(payload?.triggeredByFiles)
++      ? payload.triggeredByFiles
++      : payload?.triggeredBy
++        ? [payload.triggeredBy]
++        : [];
++    const triggeredByFiles = rawFiles.map((file) => file.replace(/\\/g, "/"));
+     const targets = Object.values(envs).filter(
+-      (env) => env && (!viteEnv || env.name === viteEnv || env.hasEvaluated(triggeredBy))
++      (env) =>
++        env &&
++        (!viteEnv ||
++          env.name === viteEnv ||
++          triggeredByFiles.some((file) => env.hasEvaluated(file)))
++    );
++    await Promise.all(
++      targets.map((env) =>
++        env.reload(triggeredByFiles.length ? triggeredByFiles : undefined)
++      )
+     );
+-    await Promise.all(targets.map((env) => env.reload(triggeredBy)));
+   } catch (error) {
+     console.error(error);
+   }
+@@ -312,14 +365,21 @@
+       // requests (requests and messages are not ordered in workerd).
+       if (message.event === "nitro:invalidate") {
+         const { id, env: name, moduleId } = message.data;
+-        const evaluatedModules = envs[name]?.runner.evaluatedModules;
+-        const mod = evaluatedModules?.getModuleById(moduleId);
++        const runner = envs[name]?.runner;
++        const mod = runner?.evaluatedModules.getModuleById(moduleId);
+         if (mod) {
+-          evaluatedModules.invalidateModule(mod);
++          runner.invalidateEvaluations(new Set([mod]));
+         }
+         sendMessage?.({ type: "custom", event: "nitro:invalidated", data: { id } });
+         return;
+       }
++      if (message.event === "nitro:batch-reload") {
++        reload({
++          viteEnv: message.viteEnv,
++          triggeredByFiles: message.data?.files,
++        });
++        return;
++      }
+     }
+     if (message?.type === "full-reload") {
+       reload(message);

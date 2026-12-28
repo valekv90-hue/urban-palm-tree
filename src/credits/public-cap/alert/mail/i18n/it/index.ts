@@ -1,0 +1,57 @@
+import type { translations as enTranslations } from "../en";
+
+export const translations: typeof enTranslations = {
+  coverage:
+    "Il prezzo del fornitore è registrato per {{priced}} crediti su {{total}}. Il resto è stimato alla tariffa standard prima del ricarico.",
+  accounts: "Account con accesso",
+  usage:
+    "Usati {{used}} dei {{cap}} crediti giornalieri condivisi ({{percent}}).",
+  briefWait: "Alcune richieste gratuite hanno atteso brevemente",
+  hourClosed: "La quota gratuita dell’ora si è esaurita",
+  resumed: "L’accesso gratuito è ripreso gradualmente",
+  onPace:
+    "Non serve intervenire. Alle {{time}} era stato usato il {{percent}} della quota giornaliera, in linea con le previsioni.",
+  delayed: "Tentativi in attesa",
+  previousHour: "Ora precedente: {{count}}",
+  visitors: "Visitatori in attesa",
+  waitOffered: "Attesa indicata",
+  waitMax: "Fino a {{duration}}",
+  abandoned: "Nessuna attività in chat registrata entro {{hours}} ore",
+  notMeasured: "Non misurate",
+  delayedByHour: "Tentativi in attesa per ora",
+  peak: "Picco alle {{time}}, con {{count}} tentativi in attesa.",
+  quotaUsed: "Quota gratuita usata",
+  reviewPace:
+    "Verifica la quota se l’accesso gratuito deve durare fino al rinnovo.",
+  dayUsed: "Quota gratuita utilizzata al {{percent}} alle {{time}}",
+  exhausted: "Quota gratuita esaurita alle {{time}}",
+  projection: "A questo ritmo si esaurirà verso le {{time}}.",
+  lasts: "A questo ritmo durerà fino al rinnovo.",
+  monitor: "Per ora non serve intervenire.",
+  closed:
+    "L’accesso gratuito riprende alle {{time}}. I crediti acquistati restano disponibili.",
+  used: "Crediti usati",
+  left: "Crediti rimasti",
+  pace: "Crediti all’ora",
+  sameTime: "Ieri alla stessa ora",
+  missing: "Nessun consumo confrontabile registrato",
+  people: "Persone che hanno usato crediti gratuiti",
+  signups: "Nuove iscrizioni",
+  perPerson: "Crediti a persona",
+  provider: "Costo stimato dei fornitori",
+  fullLimitCost: "{{amount}} se si esaurisce il limite giornaliero",
+  threshold: "Soglia di avviso",
+  action: "Cosa fare",
+  review:
+    "Verifica la quota se occorre riaprire l’accesso gratuito prima del rinnovo.",
+  zone: "Fuso orario",
+  share: "Quota dei consumi",
+  yesterday: "Ieri",
+  model: "Modello",
+  country: "Paese",
+  source: "Origine dell’iscrizione",
+  network: "Rete",
+  reset: "Rinnovo della quota",
+  breakdown: "Consumi registrati per origine",
+  allowance: "Quota di crediti",
+};

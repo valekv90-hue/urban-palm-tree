@@ -1,0 +1,713 @@
+/* eslint-disable i18next/no-literal-string */
+import "server-only";
+
+import { eq } from "drizzle-orm";
+import type { ToolExecutionContext } from "next-vibe/core/execution-context";
+import { parseError } from "next-vibe/core/utils/parse-error";
+import { db } from "next-vibe/database";
+import type { JwtPayloadType } from "next-vibe/identity/auth/types";
+import type { EndpointLogger } from "next-vibe/logger/types";
+import { z } from "zod";
+
+import { AUDIO_CONCAT_ALIAS } from "../../agent/audio-concat/constants";
+import { AUDIO_TRIM_ALIAS } from "../../agent/audio-trim/constants";
+import { chatThreads } from "../../agent/chat/db";
+import {
+  chatMediaNameFromReference,
+  chatMediaNames,
+  DIRECT_CHAT_MEDIA_GUIDANCE,
+  isChatMediaName,
+  isMediaNameOfPath,
+  LATEST_CHAT_MEDIA,
+  onlyChatMediaName,
+} from "../../agent/chat/storage/chat-media-names";
+import { mediaUrlSchema } from "../../agent/chat/storage/storage-url";
+import { CORTEX_SAVE_MEDIA_ALIAS } from "../../agent/cortex/constants";
+import { DESCRIBE_AUDIO_ALIAS } from "../../agent/describe-audio/constants";
+import { DESCRIBE_IMAGE_ALIAS } from "../../agent/describe-image/constants";
+import { DESCRIBE_VIDEO_ALIAS } from "../../agent/describe-video/constants";
+import { IMAGE_AUDIO_VIDEO_ALIAS } from "../../agent/image-audio-video/constants";
+import { IMAGE_CONCAT_ALIAS } from "../../agent/image-concat/constants";
+import { IMAGE_CROP_ALIAS } from "../../agent/image-crop/constants";
+import { IMAGE_GEN_ALIAS } from "../../agent/image-generation/constants";
+import { UPSCALE_IMAGE_ALIAS } from "../../agent/image-upscale/constants";
+import { MUSIC_GEN_ALIAS } from "../../agent/music-generation/constants";
+import {
+  RUN_CODE_ALIAS,
+  RUN_CODE_KEBAB_ALIAS,
+} from "../../agent/run-code/constants";
+import { VOICE_UPLOAD_ALIAS } from "../../agent/text-to-speech/voices/constants";
+import { VIDEO_AUDIO_EXTRACT_ALIAS } from "../../agent/video-audio-extract/constants";
+import { VIDEO_AUDIO_MUX_ALIAS } from "../../agent/video-audio-mux/constants";
+import { VIDEO_CONCAT_ALIAS } from "../../agent/video-concat/constants";
+import { VIDEO_FRAME_ALIAS } from "../../agent/video-frame/constants";
+import { VIDEO_GEN_ALIAS } from "../../agent/video-generation/constants";
+import { VIDEO_TRIM_ALIAS } from "../../agent/video-trim/constants";
+import { AGENT_VIEW_IMAGE_ALIAS } from "../../agent/view-image/constants";
+import type { EndpointMeta } from "../../core/definition/endpoints-meta";
+import type { WidgetData } from "../../core/utils/json";
+
+type MediaKind = "image" | "audio" | "video";
+type Fields = Record<string, WidgetData>;
+
+export interface ChatMediaFile {
+  /** Portable storage path, the exact value a media field takes. */
+  path: string;
+  /** Name the file was uploaded or generated under. */
+  name: string;
+  mimeType: string;
+  noteLinks?: readonly string[];
+  originalName?: string;
+  shortName?: true;
+  /** False: a listing named the file, so it is never "the latest" one. */
+  sharedHere?: boolean;
+}
+
+interface SourceField {
+  field: string;
+  kind: MediaKind;
+  /** False: the tool also works without this file, so it is never filled in. */
+  required: boolean;
+}
+
+const source = (
+  field: string,
+  kind: MediaKind,
+  required = true,
+): SourceField => ({ field, kind, required });
+
+/** The files each of these tools works on, one per field. */
+const SOURCE_FIELDS: Readonly<Record<string, readonly SourceField[]>> = {
+  [AGENT_VIEW_IMAGE_ALIAS]: [source("url", "image")],
+  [IMAGE_AUDIO_VIDEO_ALIAS]: [
+    source("imageUrl", "image"),
+    source("audioUrl", "audio"),
+  ],
+  [DESCRIBE_IMAGE_ALIAS]: [source("fileUrl", "image")],
+  [DESCRIBE_AUDIO_ALIAS]: [source("fileUrl", "audio")],
+  [DESCRIBE_VIDEO_ALIAS]: [source("fileUrl", "video")],
+  [IMAGE_CROP_ALIAS]: [source("inputMediaUrl", "image")],
+  [UPSCALE_IMAGE_ALIAS]: [source("inputMediaUrl", "image")],
+  [AUDIO_TRIM_ALIAS]: [source("inputAudioUrl", "audio")],
+  [VIDEO_TRIM_ALIAS]: [source("inputVideoUrl", "video")],
+  [VIDEO_FRAME_ALIAS]: [source("videoUrl", "video")],
+  [VIDEO_AUDIO_EXTRACT_ALIAS]: [source("inputVideoUrl", "video")],
+  // A merge whose audio step failed must not take another track by itself.
+  [VIDEO_AUDIO_MUX_ALIAS]: [
+    source("inputVideoUrl", "video", false),
+    source("audioUrl", "audio", false),
+  ],
+  [IMAGE_GEN_ALIAS]: [source("inputMediaUrl", "image", false)],
+  [MUSIC_GEN_ALIAS]: [source("inputMediaUrl", "audio", false)],
+  [VOICE_UPLOAD_ALIAS]: [source("fileUrl", "audio", false)],
+};
+
+/** `least`: the fewest files the tool joins, as in its definition. */
+const LIST_SOURCE_FIELDS: Readonly<
+  Record<string, SourceField & { least: 1 | 2 }>
+> = {
+  [IMAGE_CONCAT_ALIAS]: { ...source("imageUrls", "image"), least: 2 },
+  [VIDEO_CONCAT_ALIAS]: { ...source("videoUrls", "video"), least: 1 },
+  [AUDIO_CONCAT_ALIAS]: { ...source("audioUrls", "audio"), least: 2 },
+};
+
+const FILES_NAMED = 5;
+
+const A_FILE: Readonly<Record<MediaKind, string>> = {
+  image: "a picture",
+  audio: "an audio file",
+  video: "a video",
+};
+
+/** Tools whose call can point at a file of the chat. */
+export const CHAT_MEDIA_TOOLS: ReadonlySet<string> = new Set([
+  ...Object.keys(SOURCE_FIELDS),
+  ...Object.keys(LIST_SOURCE_FIELDS),
+  VIDEO_GEN_ALIAS,
+]);
+
+export function takesChatMedia(toolName: string): boolean {
+  return CHAT_MEDIA_TOOLS.has(toolName);
+}
+
+function mediaValueText(kind: MediaKind): string {
+  return `the exact name of ${A_FILE[kind]} from the list "Files in this chat" or from a tool result, "${LATEST_CHAT_MEDIA}" for the newest one, a saved file's Cortex link, or a direct public link to the file itself that the user wrote. The address of a web page (TikTok, Instagram, Pinterest, a search result) is not a file: ask for the file instead`;
+}
+
+/**
+ * The media fields of a tool as a chat model reads them, by field name. The
+ * definition's own text serves people, CLI and MCP, where a full link is right
+ * and a bare name is not; a chat gives its files short names, and both rules
+ * side by side made models build "/uploads/<name>" paths (prod
+ * 0XaqUIPLnedGMyjA).
+ */
+export function chatMediaFieldTexts(
+  toolName: string,
+): ReadonlyMap<string, string> {
+  const texts = new Map<string, string>();
+  const sources = Object.hasOwn(SOURCE_FIELDS, toolName)
+    ? (SOURCE_FIELDS[toolName] ?? [])
+    : [];
+  for (const { field, kind, required } of sources) {
+    texts.set(
+      field,
+      `An existing file: ${mediaValueText(kind)}. ${
+        required
+          ? "If there is none, ask the user for it instead of calling this tool."
+          : toolName === IMAGE_GEN_ALIAS
+            ? 'Leave it out for a new picture. Only for a model that uses an existing picture: "Media models set now" at the end of the conversation says whether the one in use does.'
+            : toolName === MUSIC_GEN_ALIAS
+              ? 'Leave it out for music from words alone. Only for a model that uses a recording: "Media models set now" at the end of the conversation says whether the one in use does.'
+              : "Leave it out if there is none."
+      }`,
+    );
+  }
+  const list = Object.hasOwn(LIST_SOURCE_FIELDS, toolName)
+    ? LIST_SOURCE_FIELDS[toolName]
+    : undefined;
+  if (list) {
+    texts.set(
+      list.field,
+      `Always send it: ${list.least === 2 ? "two or more existing files" : "the existing files"} in the order to use them. Each entry is ${mediaValueText(list.kind)}. If files are missing, ask the user for them instead of calling this tool.`,
+    );
+  }
+  if (toolName === VIDEO_GEN_ALIAS) {
+    texts.set(
+      "frameReferences",
+      `Pictures that steer the video, as { url, role } objects. url is ${mediaValueText("image")}. Role "first" pins the opening frame, "last" the closing frame; "reference" or no role only guides the look. Check supportedFrameImages in the models tool. Leave it out for a video from text alone.`,
+    );
+  }
+  return texts;
+}
+
+/**
+ * A tool's examples as a chat model reads them: every file in the definitions'
+ * examples is made up, and models sent those links back as their own input
+ * (example.com, "/api/.../photo.png").
+ */
+export function withChatMediaExamples(
+  toolName: string,
+  examples: EndpointMeta["examples"],
+): EndpointMeta["examples"] {
+  if (!examples?.inputs || !takesChatMedia(toolName)) {
+    return examples;
+  }
+  const single = Object.hasOwn(SOURCE_FIELDS, toolName)
+    ? (SOURCE_FIELDS[toolName] ?? []).map(({ field }) => field)
+    : [];
+  return Object.hasOwn(LIST_SOURCE_FIELDS, toolName)
+    ? undefined
+    : {
+        inputs: Object.fromEntries(
+          Object.entries(examples.inputs).map(([name, input]) => [
+            name,
+            Object.fromEntries(
+              Object.entries(input).map(([field, value]) => [
+                field,
+                single.includes(field)
+                  ? LATEST_CHAT_MEDIA
+                  : field === "frameReferences" && Array.isArray(value)
+                    ? value.map((frame) =>
+                        isFields(frame)
+                          ? { ...frame, url: LATEST_CHAT_MEDIA }
+                          : frame,
+                      )
+                    : value,
+              ]),
+            ),
+          ]),
+        ),
+      };
+}
+
+/** Only media arguments are eligible for transfer to a connected tool. */
+export function chatMediaFields(toolName: string): readonly string[] {
+  if (toolName === VIDEO_GEN_ALIAS) {
+    return ["frameReferences"];
+  }
+  if (Object.hasOwn(LIST_SOURCE_FIELDS, toolName)) {
+    const list = LIST_SOURCE_FIELDS[toolName];
+    return list ? [list.field] : [];
+  }
+  return Object.hasOwn(SOURCE_FIELDS, toolName)
+    ? (SOURCE_FIELDS[toolName] ?? []).map(({ field }) => field)
+    : [];
+}
+
+function isFields(value: WidgetData): value is Fields {
+  return (
+    value !== null &&
+    typeof value === "object" &&
+    !Array.isArray(value) &&
+    !(value instanceof Date)
+  );
+}
+
+function isMissing(value: WidgetData): boolean {
+  return (
+    value === undefined ||
+    value === null ||
+    (typeof value === "string" && value.trim() === "")
+  );
+}
+
+/** Reserved for documentation (RFC 2606): no file is ever served there. */
+const PLACEHOLDER_LINK =
+  /^https?:\/\/(?:[\w-]+\.)*example\.(?:com|net|org)(?:[/:?#]|$)/i;
+
+/**
+ * A text no media tool can open: a file name, a made-up label, or a link of a
+ * place that does not exist here ("attachment://cat.png", "sandbox:/mnt/...",
+ * and example.com, sent 27 times by one model from 2026-12-13 to 12-24, half
+ * of them in chats that held the real picture).
+ */
+function isBareName(value: WidgetData): value is string {
+  return (
+    typeof value === "string" &&
+    value.trim() !== "" &&
+    (chatMediaNameFromReference(value) !== undefined ||
+      !mediaUrlSchema.safeParse(value).success ||
+      /^(?!https?:|data:)[a-z][a-z\d+.-]*:/i.test(value.trim()) ||
+      PLACEHOLDER_LINK.test(value.trim()))
+  );
+}
+
+const MARKDOWN_LINK = /^!?\[[^\]]*\]\(\s*<?([^\s<>()]+)>?\s*\)$/;
+const WRAPPED_LINK =
+  /^(?:`([^`\r\n]+)`|<([^<>\r\n]+)>|"([^"\r\n]+)"|'([^'\r\n]+)')$/;
+
+/** Remove formatting around one valid media reference before resolving it. */
+export function normalizeChatMediaLink(value: WidgetData): WidgetData {
+  if (typeof value !== "string") {
+    return value;
+  }
+  const trimmed = value.trim();
+  const wrapped = WRAPPED_LINK.exec(trimmed);
+  const link =
+    MARKDOWN_LINK.exec(trimmed)?.[1] ??
+    wrapped?.slice(1).find((part) => part !== undefined) ??
+    trimmed;
+  // The label of an attachment copied whole still names one file.
+  const labelled = /^\[.*\]/.test(trimmed)
+    ? onlyChatMediaName(trimmed)
+    : undefined;
+  if (labelled) {
+    return labelled;
+  }
+  return link !== value &&
+    (mediaUrlSchema.safeParse(link).success ||
+      isChatMediaName(link) ||
+      /^cortex:[a-f0-9-]{36}$/i.test(link))
+    ? link
+    : value;
+}
+
+/** "latest", also the way a model writes it out ("latest image"). */
+const LATEST_REFERENCE = new RegExp(
+  `^(?:the )?${LATEST_CHAT_MEDIA}(?:[ _-](?:image|picture|photo|video|clip|audio|file))?$`,
+  "i",
+);
+
+function fileNamed(
+  name: string,
+  files: readonly ChatMediaFile[],
+): string | undefined {
+  if (LATEST_REFERENCE.test(name.trim())) {
+    return files.find((file) => file.sharedHere !== false)?.path;
+  }
+  const wanted = name.trim().split("/").at(-1)?.toLowerCase();
+  if (!wanted) {
+    return undefined;
+  }
+  const exact = files.find(
+    (file) => file.name === wanted || isMediaNameOfPath(wanted, file.path),
+  );
+  if (exact || isChatMediaName(wanted)) {
+    return exact?.path;
+  }
+  const matches = files.filter(
+    (file) =>
+      file.noteLinks?.includes(name.trim()) ||
+      file.originalName?.toLowerCase() === wanted ||
+      file.path.toLowerCase().endsWith(`/${wanted}`),
+  );
+  return matches.length === 1 ? matches[0]?.path : undefined;
+}
+
+export interface ChatMediaIssue {
+  field: string;
+  message: string;
+  /** An optional file the chat does not hold: other rules about it say nothing. */
+  noFile?: boolean;
+}
+
+function filesHint(kind: MediaKind, files: readonly ChatMediaFile[]): string {
+  if (files.length === 0) {
+    return `This chat holds no ${kind} file. Ask the user to upload it or to send a public link; never make one up.`;
+  }
+  const shown = files
+    .slice(0, FILES_NAMED)
+    .map((file) => (file.shortName ? file.name : `${file.path} (${file.name})`))
+    .join(", ");
+  return `The ${kind} files of this chat, newest first: ${shown}. Pass the name of the one the user means as is.`;
+}
+
+/**
+ * Fill in a media file the model left out or named without its link, when the
+ * chat leaves only one reading: a required source with exactly one file of
+ * its type in the chat, or a name that is one stored file's name. Everything
+ * else is refused with the chat's real files, never guessed (prod 2026-12-26:
+ * describe_image without fileUrl 18 times, generate_image with a bare file
+ * name 22 times; the refusal named no file the next call could use).
+ */
+export async function resolveChatMedia(
+  toolName: string,
+  input: WidgetData,
+  listFiles: () => Promise<readonly ChatMediaFile[]>,
+): Promise<{
+  input: WidgetData;
+  issues: ChatMediaIssue[];
+}> {
+  if (!isFields(input)) {
+    return { input, issues: [] };
+  }
+  if (toolName === CORTEX_SAVE_MEDIA_ALIAS) {
+    const reference = normalizeChatMediaLink(input["source"]);
+    const shortName =
+      typeof reference === "string"
+        ? (chatMediaNameFromReference(reference) ??
+          reference.replace(/^\/uploads\//, ""))
+        : "";
+    if (!shortName || shortName.includes("/")) {
+      return { input, issues: [] };
+    }
+    const files = await listFiles();
+    const path = fileNamed(shortName, files);
+    if (!path && !isChatMediaName(shortName)) {
+      return { input, issues: [] };
+    }
+    return path
+      ? { input: { ...input, source: path }, issues: [] }
+      : {
+          input,
+          issues: [
+            {
+              field: "source",
+              message: files.length
+                ? `Available chat media: ${files
+                    .slice(0, FILES_NAMED)
+                    .map(({ name }) => name)
+                    .join(", ")}. ${DIRECT_CHAT_MEDIA_GUIDANCE}`
+                : "This chat has no available media.",
+            },
+          ],
+        };
+  }
+  const ofKind = async (kind: MediaKind): Promise<ChatMediaFile[]> =>
+    (await listFiles()).filter((file) => file.mimeType.startsWith(`${kind}/`));
+
+  let filled = input;
+  const issues: ChatMediaIssue[] = [];
+  const sources = Object.hasOwn(SOURCE_FIELDS, toolName)
+    ? (SOURCE_FIELDS[toolName] ?? [])
+    : [];
+  for (const { field, kind, required } of sources) {
+    const value = normalizeChatMediaLink(input[field]);
+    if (value !== input[field]) {
+      filled = { ...filled, [field]: value };
+    }
+    const missing = isMissing(value);
+    if (missing ? !required : !isBareName(value)) {
+      continue;
+    }
+    const files = await ofKind(kind);
+    const found =
+      typeof value === "string" && !missing
+        ? fileNamed(value, files)
+        : files.length === 1
+          ? files[0]?.path
+          : undefined;
+    if (found) {
+      filled = { ...filled, [field]: found };
+    } else {
+      const alone =
+        toolName === IMAGE_GEN_ALIAS
+          ? ` For a new picture from the prompt alone, leave ${field} out.`
+          : "";
+      const pendingResult =
+        typeof value === "string" && /^\[.*\bresult\b.*\]$/i.test(value.trim())
+          ? ` ${DIRECT_CHAT_MEDIA_GUIDANCE}`
+          : "";
+      issues.push({
+        field,
+        message: `${filesHint(kind, files)}${alone}${pendingResult}`,
+        ...(files.length === 0 && !required && { noFile: true }),
+      });
+    }
+  }
+  if (sources.length > 0) {
+    return { input: filled, issues };
+  }
+
+  const listSource = Object.hasOwn(LIST_SOURCE_FIELDS, toolName)
+    ? LIST_SOURCE_FIELDS[toolName]
+    : undefined;
+  if (listSource) {
+    const { field, kind, least } = listSource;
+    const entries = input[field];
+    const given = isMissing(entries)
+      ? 0
+      : Array.isArray(entries)
+        ? entries.length
+        : undefined;
+    if (given !== undefined && given < least) {
+      // Without the chat's files in the answer the next call was as empty as
+      // the first (prod 2026-12-27 o-rSQSjK, Zrn86p5K, XfHSECQk: three
+      // concat_image calls in one turn with no, no and one picture).
+      const files = await ofKind(kind);
+      return {
+        input,
+        issues: [
+          {
+            field,
+            message: `${toolName} joins ${least === 2 ? "two or more files" : "files"} and this call named ${given === 0 ? "none" : "one"}. ${filesHint(kind, files)}${
+              files.length === 1 && least === 2
+                ? " That is one file; ask the user for another."
+                : ""
+            }`,
+          },
+        ],
+      };
+    }
+    if (!Array.isArray(entries)) {
+      return { input, issues };
+    }
+    const normalized = entries.map(normalizeChatMediaLink);
+    const files = normalized.some(isBareName) ? await ofKind(kind) : [];
+    const resolved = normalized.map((entry) =>
+      isBareName(entry) ? (fileNamed(entry, files) ?? entry) : entry,
+    );
+    return {
+      input: { ...input, [field]: resolved },
+      issues: resolved.some(isBareName)
+        ? [{ field, message: filesHint(kind, files) }]
+        : [],
+    };
+  }
+
+  if (
+    (toolName === RUN_CODE_ALIAS || toolName === RUN_CODE_KEBAB_ALIAS) &&
+    Array.isArray(input["files"])
+  ) {
+    const requested = input["files"].filter(
+      (value): value is string =>
+        typeof value === "string" && isChatMediaName(value),
+    );
+    if (requested.length > 0) {
+      const files = await listFiles();
+      const names = new Set(files.map((file) => file.name));
+      const unknown = requested.filter((name) => !names.has(name));
+      if (unknown.length > 0) {
+        return {
+          input,
+          issues: [
+            {
+              field: "files",
+              message:
+                files.length > 0
+                  ? `Available chat media: ${files
+                      .slice(0, FILES_NAMED)
+                      .map((file) => file.name)
+                      .join(", ")}.`
+                  : "This chat has no available media.",
+            },
+          ],
+        };
+      }
+    }
+  }
+
+  const sent = input["frameReferences"];
+  if (toolName !== VIDEO_GEN_ALIAS || !Array.isArray(sent)) {
+    return { input, issues: [] };
+  }
+  const frames = sent.map((frame) => {
+    const url = isFields(frame)
+      ? normalizeChatMediaLink(frame["url"])
+      : undefined;
+    return isFields(frame) && url !== frame["url"] ? { ...frame, url } : frame;
+  });
+  const isBareFrame = (frame: WidgetData): frame is Fields =>
+    isFields(frame) && isBareName(frame["url"]);
+  if (!frames.some(isBareFrame)) {
+    return {
+      input: frames.some((frame, index) => frame !== sent[index])
+        ? { ...input, frameReferences: frames }
+        : input,
+      issues: [],
+    };
+  }
+  // A reference may be a picture or a clip.
+  const files = [...(await ofKind("image")), ...(await ofKind("video"))];
+  const resolved = frames.map((frame) => {
+    const url = isBareFrame(frame) ? frame["url"] : undefined;
+    const found = typeof url === "string" ? fileNamed(url, files) : undefined;
+    return found && isFields(frame) ? { ...frame, url: found } : frame;
+  });
+  return {
+    input: { ...input, frameReferences: resolved },
+    issues: resolved.some(isBareFrame)
+      ? [
+          {
+            field: "frameReferences",
+            message: `${filesHint("image", files)}${files.length === 0 ? " If the video model accepts a prompt alone, leave frameReferences out for a new video." : ""}`,
+          },
+        ]
+      : [],
+  };
+}
+
+/** The call without references to files the chat does not hold. */
+export function withoutAbsentFiles(
+  input: WidgetData,
+  issues: readonly ChatMediaIssue[],
+): WidgetData {
+  const absent = issues.filter(({ noFile }) => noFile);
+  return absent.length === 0 || !isFields(input)
+    ? input
+    : Object.fromEntries(
+        Object.entries(input).filter(
+          ([key]) => !absent.some(({ field }) => field === key),
+        ),
+      );
+}
+
+const savedChatSchema = z.object({
+  threadId: z.uuid(),
+  rootFolderId: z.string().optional(),
+});
+
+/**
+ * An empty annotation beside an actual, declared argument adds no instruction
+ * (DeepSeek sent aspectRatio_note: "" beside aspectRatio, prod efLshwn8).
+ * Keep nonblank notes, declared fields, and other unknown keys for validation.
+ */
+export function withoutBlankFieldAnnotations(
+  knownFields: () => readonly string[],
+  input: WidgetData,
+): WidgetData {
+  if (!isFields(input)) {
+    return input;
+  }
+  const suffix = /_(?:note|comment)$/;
+  let known: readonly string[] | undefined;
+  const removed = Object.entries(input).flatMap(([key, value]) => {
+    if (typeof value !== "string" || value.trim() !== "" || !suffix.test(key)) {
+      return [];
+    }
+    const field = key.replace(suffix, "");
+    if (!Object.hasOwn(input, field) || input[field] === undefined) {
+      return [];
+    }
+    known ??= knownFields();
+    return known.includes(field) && !known.includes(key) ? [key] : [];
+  });
+  return removed.length === 0
+    ? input
+    : Object.fromEntries(
+        Object.entries(input).filter(([key]) => !removed.includes(key)),
+      );
+}
+
+/**
+ * A field the tool does not have, sent empty, says nothing: glm-5.3 looked a
+ * tool up with an empty `input` next to its name, kimi-k3 closed an edit with
+ * a stray `"replace>": null` (prod 63yZ97QX, 60jeNC5m, kgIhoHIb, nmGe8XGs).
+ * An empty list or text stays and is refused: "no tools" can be a limit the
+ * model set, and silently ignoring it would do more than it asked for.
+ */
+export function withoutEmptyUnknownFields(
+  knownFields: () => readonly string[] | undefined,
+  input: WidgetData,
+): WidgetData {
+  if (!isFields(input)) {
+    return input;
+  }
+  const empty = Object.entries(input).filter(
+    ([, value]) =>
+      value === null || (isFields(value) && Object.keys(value).length === 0),
+  );
+  const known = empty.length > 0 ? knownFields() : undefined;
+  const dropped = new Set(
+    known
+      ? empty.map(([key]) => key).filter((key) => !known.includes(key))
+      : [],
+  );
+  return dropped.size === 0
+    ? input
+    : Object.fromEntries(
+        Object.entries(input).filter(([key]) => !dropped.has(key)),
+      );
+}
+
+/**
+ * The folder of a saved chat follows from its id, so a call that names only
+ * the chat is complete (prod 2026-12-24 5uHa3nv9). Whether the caller may
+ * read that chat stays the tool's own check.
+ */
+export async function withChatFolder(
+  requiredFields: () => readonly string[],
+  input: WidgetData,
+): Promise<WidgetData> {
+  if (!isFields(input)) {
+    return input;
+  }
+  const chat = savedChatSchema.safeParse(input).data;
+  if (
+    !chat ||
+    chat.rootFolderId !== undefined ||
+    !requiredFields().includes("rootFolderId")
+  ) {
+    return input;
+  }
+  const [thread] = await db
+    .select({ rootFolderId: chatThreads.rootFolderId })
+    .from(chatThreads)
+    .where(eq(chatThreads.id, chat.threadId))
+    .limit(1);
+  return thread ? { ...input, rootFolderId: thread.rootFolderId } : input;
+}
+
+/** The caller's own files of the chat this turn runs in. */
+export function chatMediaLister(context: {
+  user: JwtPayloadType;
+  logger: EndpointLogger;
+  toolExecutionContext: ToolExecutionContext;
+}): () => Promise<readonly ChatMediaFile[]> {
+  return async () => {
+    const { threadId } = context.toolExecutionContext;
+    if (!threadId) {
+      return [];
+    }
+    const names = chatMediaNames(context.toolExecutionContext);
+    if (names) {
+      return names.files().map((file) => ({
+        ...file,
+        shortName: true,
+        sharedHere: file.sharedHere === true,
+      }));
+    }
+    try {
+      const { ChatFileRepository } =
+        await import("../../agent/chat/threads/files/[threadId]/[filename]/repository");
+      return await ChatFileRepository.ownFilesIn(
+        threadId,
+        context.user,
+        context.logger,
+      );
+    } catch (error) {
+      context.logger.error("Chat files for a tool call", parseError(error));
+      return [];
+    }
+  };
+}

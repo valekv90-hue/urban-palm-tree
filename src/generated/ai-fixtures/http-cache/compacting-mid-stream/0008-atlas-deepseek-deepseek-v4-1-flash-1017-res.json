@@ -1,0 +1,39 @@
+{
+  "type": "sse",
+  "url": "https://openrouter.ai/api/v1/chat/completions",
+  "status": 200,
+  "headers": {
+    "access-control-allow-origin": "*",
+    "access-control-expose-headers": "WWW-Authenticate,PAYMENT-REQUIRED,Payment-Receipt,PAYMENT-RESPONSE,Location,X-Generation-Id,x-openrouter-error-origin,x-openrouter-error-tool,X-Provider-Name,request-id,cf-ray",
+    "alt-svc": "h3=\":443\"; ma=86400",
+    "cache-control": "no-cache",
+    "cf-ray": "a5b83a1abbc63a9a-FRA",
+    "connection": "keep-alive",
+    "content-type": "text/event-stream",
+    "date": "Mon, 16 Nov 2026 17:31:03 GMT",
+    "permissions-policy": "payment=(self \"https://checkout.stripe.com\" \"https://connect-js.stripe.com\" \"https://js.stripe.com\" \"https://*.js.stripe.com\" \"https://hooks.stripe.com\")",
+    "referrer-policy": "no-referrer, strict-origin-when-cross-origin",
+    "server": "cloudflare",
+    "transfer-encoding": "chunked",
+    "x-content-type-options": "nosniff",
+    "x-generation-id": "gen-1794850262-W1eWCkf7GKvxwaVB9KBY",
+    "x-openrouter-release": "api;41fcb8ca-4bfb-4423-994e-fe63454376ac",
+    "set-cookie": "__cf_bm=Z47gPrpSnKRo.Lzif3tMLVVV1wU0RBXlysYa4veAAcw-1794850262.1998615-1.0.1.1-.zovFDjX3y5Q5avVZXrIIFehrzViBNKuHgy.g6uhZPFpekdNtyFUc5dlNVwsXeIn0VoAwiW5xZ2WHzOip63bDqLtAQz2LUGXhmr3oXZafeOOSBads5wdZvK8iYxHTaIM; HttpOnly; SameSite=None; Partitioned; Secure; Path=/; Domain=openrouter.ai; Expires=Mon, 16 Nov 2026 18:01:03 GMT"
+  },
+  "events": [
+    "data: {\"id\":\"gen-1794850262-W1eWCkf7GKvxwaVB9KBY\",\"object\":\"chat.completion.chunk\",\"created\":1794850262,\"model\":\"deepseek/deepseek-v4.1-flash-1017\",\"provider\":\"Morph\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"COMPACT\",\"role\":\"assistant\"},\"finish_reason\":null,\"native_finish_reason\":null}]}",
+    "data: {\"id\":\"gen-1794850262-W1eWCkf7GKvxwaVB9KBY\",\"object\":\"chat.completion.chunk\",\"created\":1794850262,\"model\":\"deepseek/deepseek-v4.1-flash-1017\",\"provider\":\"Morph\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"_DONE\",\"role\":\"assistant\"},\"finish_reason\":null,\"native_finish_reason\":null}]}",
+    "data: {\"id\":\"gen-1794850262-W1eWCkf7GKvxwaVB9KBY\",\"object\":\"chat.completion.chunk\",\"created\":1794850262,\"model\":\"deepseek/deepseek-v4.1-flash-1017\",\"provider\":\"Morph\",\"choices\":[{\"index\":0,\"delta\":{\"content\":null,\"role\":\"assistant\",\"tool_calls\":[{\"index\":0,\"id\":\"call-75b332b3-daaf-4542-9c8a-85b3eb1a9e78\",\"type\":\"function\",\"function\":{\"name\":\"execute-tool\",\"arguments\":\"\"}}]},\"finish_reason\":null,\"native_finish_reason\":null}]}",
+    "data: {\"id\":\"gen-1794850262-W1eWCkf7GKvxwaVB9KBY\",\"object\":\"chat.completion.chunk\",\"created\":1794850262,\"model\":\"deepseek/deepseek-v4.1-flash-1017\",\"provider\":\"Morph\",\"choices\":[{\"index\":0,\"delta\":{\"content\":null,\"role\":\"assistant\",\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"\"}}]},\"finish_reason\":null,\"native_finish_reason\":null}]}",
+    "data: {\"id\":\"gen-1794850262-W1eWCkf7GKvxwaVB9KBY\",\"object\":\"chat.completion.chunk\",\"created\":1794850262,\"model\":\"deepseek/deepseek-v4.1-flash-1017\",\"provider\":\"Morph\",\"choices\":[{\"index\":0,\"delta\":{\"content\":null,\"role\":\"assistant\",\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"{\\\"callbackMode\\\":\\\"endLoop\"}}]},\"finish_reason\":null,\"native_finish_reason\":null}]}",
+    "data: {\"id\":\"gen-1794850262-W1eWCkf7GKvxwaVB9KBY\",\"object\":\"chat.completion.chunk\",\"created\":1794850262,\"model\":\"deepseek/deepseek-v4.1-flash-1017\",\"provider\":\"Morph\",\"choices\":[{\"index\":0,\"delta\":{\"content\":null,\"role\":\"assistant\",\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"\\\"\"}}]},\"finish_reason\":null,\"native_finish_reason\":null}]}",
+    ": OPENROUTER PROCESSING",
+    "data: {\"id\":\"gen-1794850262-W1eWCkf7GKvxwaVB9KBY\",\"object\":\"chat.completion.chunk\",\"created\":1794850262,\"model\":\"deepseek/deepseek-v4.1-flash-1017\",\"provider\":\"Morph\",\"choices\":[{\"index\":0,\"delta\":{\"content\":null,\"role\":\"assistant\",\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\",\\\"input\\\":{\\\"title\\\":\\\"Compacting test with five tool-help calls\\\",\\\"description\\\":\\\"User ran a mid-stream context compacting test using padding text and requested five sequential tool-help calls with the queries list, search, chat, image, and audio. All five calls completed successfully and returned tool discovery results. Final response was COMPACT_DONE as instructed.\\\"}\"}}]},\"finish_reason\":null,\"native_finish_reason\":null}]}",
+    "data: {\"id\":\"gen-1794850262-W1eWCkf7GKvxwaVB9KBY\",\"object\":\"chat.completion.chunk\",\"created\":1794850262,\"model\":\"deepseek/deepseek-v4.1-flash-1017\",\"provider\":\"Morph\",\"choices\":[{\"index\":0,\"delta\":{\"content\":null,\"role\":\"assistant\",\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\",\\\"toolName\\\":\\\"rename-th\"}}]},\"finish_reason\":null,\"native_finish_reason\":null}]}",
+    "data: {\"id\":\"gen-1794850262-W1eWCkf7GKvxwaVB9KBY\",\"object\":\"chat.completion.chunk\",\"created\":1794850262,\"model\":\"deepseek/deepseek-v4.1-flash-1017\",\"provider\":\"Morph\",\"choices\":[{\"index\":0,\"delta\":{\"content\":null,\"role\":\"assistant\",\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"read\\\"\"}}]},\"finish_reason\":null,\"native_finish_reason\":null}]}",
+    "data: {\"id\":\"gen-1794850262-W1eWCkf7GKvxwaVB9KBY\",\"object\":\"chat.completion.chunk\",\"created\":1794850262,\"model\":\"deepseek/deepseek-v4.1-flash-1017\",\"provider\":\"Morph\",\"choices\":[{\"index\":0,\"delta\":{\"content\":null,\"role\":\"assistant\",\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"}\"}}]},\"finish_reason\":null,\"native_finish_reason\":null}]}",
+    "data: {\"id\":\"gen-1794850262-W1eWCkf7GKvxwaVB9KBY\",\"object\":\"chat.completion.chunk\",\"created\":1794850262,\"model\":\"deepseek/deepseek-v4.1-flash-1017\",\"provider\":\"Morph\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"\",\"role\":\"assistant\"},\"finish_reason\":\"tool_calls\",\"native_finish_reason\":\"tool_calls\"}]}",
+    "data: {\"id\":\"gen-1794850262-W1eWCkf7GKvxwaVB9KBY\",\"object\":\"chat.completion.chunk\",\"created\":1794850262,\"model\":\"deepseek/deepseek-v4.1-flash-1017\",\"provider\":\"Morph\",\"service_tier\":null,\"choices\":[{\"index\":0,\"delta\":{\"content\":\"\",\"role\":\"assistant\"},\"finish_reason\":\"tool_calls\",\"native_finish_reason\":\"tool_calls\"}],\"usage\":{\"prompt_tokens\":20946,\"completion_tokens\":151,\"total_tokens\":21097,\"cost\":0.000310902,\"is_byok\":false,\"prompt_tokens_details\":{\"cached_tokens\":19968,\"cache_write_tokens\":0,\"audio_tokens\":0,\"video_tokens\":0},\"cost_details\":{\"upstream_inference_cost\":0.000310902,\"upstream_inference_prompt_cost\":0.000212148,\"upstream_inference_completions_cost\":0.000098754},\"completion_tokens_details\":{\"reasoning_tokens\":0,\"image_tokens\":0,\"audio_tokens\":0}}}",
+    "data: [DONE]"
+  ]
+}

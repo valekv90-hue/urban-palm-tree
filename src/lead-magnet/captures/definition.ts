@@ -1,0 +1,141 @@
+import { createEndpoint } from "next-vibe/core/definition/create-i18n";
+import {
+  EndpointErrorTypes,
+  Methods,
+  WidgetType,
+} from "next-vibe/core/definition/enums";
+import { UserRole } from "next-vibe/identity/roles/enum";
+import { customWidgetObject } from "next-vibe/unified-ui/_shared/utils";
+import { responseField } from "next-vibe/unified-ui/_shared/utils-i18n";
+import { z } from "zod";
+
+import { lazyWidget } from "../../vibe/unified-ui/_shared/lazy-widget";
+import { scopedTranslation } from "./i18n";
+
+const LeadMagnetCapturesWidget = lazyWidget(() =>
+  import("./widget").then((m) => ({ default: m.LeadMagnetCapturesWidget })),
+);
+
+const ALLOWED_ROLES = [
+  UserRole.CUSTOMER,
+  UserRole.ADMIN,
+  UserRole.PARTNER_ADMIN,
+  UserRole.PARTNER_EMPLOYEE,
+] as const;
+
+const captureItemSchema = z.object({
+  id: z.uuid(),
+  email: z.string(),
+  firstName: z.string(),
+  status: z.string(),
+  errorMessage: z.string().nullable(),
+  createdAt: z.string(),
+});
+
+export const { GET } = createEndpoint({
+  scopedTranslation,
+  method: Methods.GET,
+  path: ["lead-magnet", "captures"],
+  title: "list.title" as const,
+  titleShort: "list.titleShort" as const,
+  description: "list.description" as const,
+  icon: "users",
+  category: "leads",
+  subCategory: "Management",
+  tags: ["list.tag" as const],
+  allowedRoles: ALLOWED_ROLES,
+
+  fields: customWidgetObject({
+    render: LeadMagnetCapturesWidget,
+    usage: { response: true } as const,
+    children: {
+      items: responseField(scopedTranslation, {
+        type: WidgetType.TEXT,
+        hidden: true,
+        schema: z.array(captureItemSchema),
+      }),
+      total: responseField(scopedTranslation, {
+        type: WidgetType.TEXT,
+        label: "list.response.total" as const,
+        schema: z.number(),
+      }),
+      page: responseField(scopedTranslation, {
+        type: WidgetType.TEXT,
+        label: "list.response.page" as const,
+        schema: z.number(),
+      }),
+      pageSize: responseField(scopedTranslation, {
+        type: WidgetType.TEXT,
+        label: "list.response.pageSize" as const,
+        schema: z.number(),
+      }),
+    },
+  }),
+
+  errorTypes: {
+    [EndpointErrorTypes.VALIDATION_FAILED]: {
+      title: "list.errors.validation.title" as const,
+      description: "list.errors.validation.description" as const,
+    },
+    [EndpointErrorTypes.UNAUTHORIZED]: {
+      title: "list.errors.unauthorized.title" as const,
+      description: "list.errors.unauthorized.description" as const,
+    },
+    [EndpointErrorTypes.FORBIDDEN]: {
+      title: "list.errors.forbidden.title" as const,
+      description: "list.errors.forbidden.description" as const,
+    },
+    [EndpointErrorTypes.NOT_FOUND]: {
+      title: "list.errors.notFound.title" as const,
+      description: "list.errors.notFound.description" as const,
+    },
+    [EndpointErrorTypes.CONFLICT]: {
+      title: "list.errors.conflict.title" as const,
+      description: "list.errors.conflict.description" as const,
+    },
+    [EndpointErrorTypes.NETWORK_ERROR]: {
+      title: "list.errors.network.title" as const,
+      description: "list.errors.network.description" as const,
+    },
+    [EndpointErrorTypes.UNSAVED_CHANGES]: {
+      title: "list.errors.unsavedChanges.title" as const,
+      description: "list.errors.unsavedChanges.description" as const,
+    },
+    [EndpointErrorTypes.SERVER_ERROR]: {
+      title: "list.errors.internal.title" as const,
+      description: "list.errors.internal.description" as const,
+    },
+    [EndpointErrorTypes.UNKNOWN_ERROR]: {
+      title: "list.errors.unknown.title" as const,
+      description: "list.errors.unknown.description" as const,
+    },
+  },
+  successTypes: {
+    title: "list.success.title" as const,
+    description: "list.success.description" as const,
+  },
+  examples: {
+    responses: {
+      default: {
+        items: [
+          {
+            id: "550e8400-e29b-41d4-a716-446655440000",
+            email: "alex@example.com",
+            firstName: "Alex",
+            status: "SUCCESS",
+            errorMessage: null,
+            createdAt: "2026-04-08T10:00:00.000Z",
+          },
+        ],
+        total: 1,
+        page: 1,
+        pageSize: 50,
+      },
+    },
+  },
+});
+
+const capturesEndpoints = { GET } as const;
+export default capturesEndpoints;
+
+export type CapturesListResponseOutput = typeof GET.types.ResponseOutput;

@@ -1,0 +1,11 @@
+[Unit]
+Description=Report user-facing edge 503s every minute
+
+[Timer]
+# The two jobs share a spool lock because their schedules can coincide.
+OnBootSec=2min 30s
+OnUnitInactiveSec=60s
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target

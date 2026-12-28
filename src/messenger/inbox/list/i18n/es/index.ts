@@ -1,0 +1,100 @@
+import type { translations as enTranslations } from "../en";
+
+export const translations: typeof enTranslations = {
+  title: "Listar bandeja de entrada",
+  titleShort: "Bandeja",
+  description:
+    "Lista mensajes de la bandeja de entrada o de una carpeta concreta",
+  tag: "Bandeja de entrada",
+
+  container: {
+    title: "Mensajes de la bandeja de entrada",
+    description: "Mensajes de la cuenta y carpeta seleccionadas",
+  },
+
+  accountId: {
+    label: "Cuenta",
+    description: "Cuenta de mensajería de la que leer la bandeja",
+    placeholder: "UUID de la cuenta",
+  },
+  folderPath: {
+    label: "Carpeta",
+    description: "Ruta de la carpeta a listar (por defecto INBOX)",
+    placeholder: "INBOX",
+  },
+
+  widget: {
+    page: "Página",
+    allAccounts: "Todas las cuentas",
+    search: "Buscar en el correo",
+    back: "Volver a la bandeja de entrada",
+    previousMessage: "Mensaje anterior",
+    nextMessage: "Mensaje siguiente",
+    previousPage: "Mensajes más recientes",
+    nextPage: "Mensajes anteriores",
+    selectMessage: "Selecciona un mensaje para leerlo",
+    reply: "Responder",
+    replyPlaceholder: "Escribe tu respuesta",
+    replySent: "Respuesta enviada",
+    download: "Descargar",
+    attachments: "Archivos adjuntos",
+    noMatches: "No hay mensajes que coincidan",
+    allFolders: "Todas las carpetas",
+    empty: "Esta carpeta no tiene mensajes",
+    noSubject: "Sin asunto",
+    unread: "Sin leer",
+    markRead: "Marcar como leído",
+    markUnread: "Marcar como no leído",
+    moveTo: "Mover a otra carpeta",
+  },
+
+  messages: {
+    label: "Mensajes",
+    uid: { label: "UID" },
+    messageId: { label: "ID del mensaje" },
+    subject: { label: "Asunto" },
+    from: { label: "De" },
+    to: { label: "Para" },
+    date: { label: "Fecha" },
+    isRead: { label: "Leído" },
+    isFlagged: { label: "Destacado" },
+    folderPath: { label: "Carpeta" },
+    bodyText: { label: "Cuerpo" },
+  },
+
+  errors: {
+    validation: {
+      title: "Error de validación",
+      description: "Revisa los datos introducidos",
+    },
+    unauthorized: {
+      title: "No autorizado",
+      description: "Debes iniciar sesión",
+    },
+    server: {
+      title: "Error del servidor",
+      description: "Error interno del servidor",
+      detail: "No se pudo cargar la bandeja de entrada: {{error}}",
+    },
+    unknown: { title: "Error desconocido", description: "Error inesperado" },
+    forbidden: { title: "Prohibido", description: "Acceso denegado" },
+    network: { title: "Error de red", description: "Error de red" },
+    notFound: {
+      title: "Cuenta no encontrada",
+      description: "No se encontró la cuenta de mensajería",
+    },
+    conflict: {
+      title: "Conflicto",
+      description: "La solicitud entra en conflicto con datos existentes",
+    },
+    unsavedChanges: {
+      title: "Cambios sin guardar",
+      description: "Tienes cambios sin guardar",
+    },
+  },
+
+  success: {
+    title: "Bandeja cargada",
+    description: "Mensajes obtenidos correctamente",
+  },
+};

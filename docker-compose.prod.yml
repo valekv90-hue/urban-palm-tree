@@ -1,0 +1,259 @@
+services:
+  postgres:
+    build:
+      context: .
+      dockerfile: Dockerfile.postgres
+    # Pinned, distinct tag: without `image:` compose names the build
+    # `<project>-postgres:latest`, a generic tag a buggy re-tag once overwrote
+    # with the APP image (incident 2026-11-28). Built only when missing; deploys
+    # never rebuild it (scripts/install-docker.sh, DEPLOY_POSTGRES=1 to opt in).
+    # Server 1 runs its own drifted compose file: pin it there as
+    # PG_IMAGE=next-vibe-postgres:prod-s1 at the next planned postgres restart
+    # (adding the line changes the service config hash, so do it together with
+    # that restart; scripts/pg-image-guard.sh blocks deploys until then).
+    image: ${PG_IMAGE:-vibe-postgres:16}
+    # Parameterized so unbottled can run its OWN postgres ALONGSIDE another vibe
+    # site's `prod-postgres` on the same host (Server 2 / the co-hosted site) without
+    # a container-name clash. Default keeps Server 1 EXACTLY as before.
+    container_name: ${PG_CONTAINER_NAME:-prod-postgres}
+    restart: unless-stopped
+    # Parallel query workers use /dev/shm; Docker's 64 MB default runs out on
+    # the admin analytics reports ("could not resize shared memory segment").
+    # Applies on the next postgres container recreate.
+    shm_size: ${PG_SHM_SIZE:-512m}
+    # Bound the json-file log on disk so prod can never fill the disk with logs.
+    # These are the EPHEMERAL per-container logs (wiped on recreate); durable
+    # archival of the app's outgoing logs is handled by the deploy scripts, which
+    # dump `docker logs` to the host LOG_ARCHIVE_DIR before every --force-recreate.
+    logging:
+      driver: json-file
+      options:
+        max-size: ${LOG_MAX_SIZE:-20m}
+        max-file: ${LOG_MAX_FILE:-5}
+    # HA: logical-replication publisher settings. wal_level=logical is REQUIRED
+    # to publish to the Server 2 replica. Default stays "logical" but this only
+    # takes effect on a container (re)start — the cutover runbook flags that one
+    # restart on Server 1. On a non-replicating single node it is harmless.
+    # Override PG_WAL_LEVEL=replica to opt a node out of being a publisher.
+    command:
+      [
+        "postgres",
+        "-c",
+        "wal_level=${PG_WAL_LEVEL:-logical}",
+        "-c",
+        "max_replication_slots=${PG_MAX_REPLICATION_SLOTS:-10}",
+        "-c",
+        "max_wal_senders=${PG_MAX_WAL_SENDERS:-10}",
+        "-c",
+        "log_line_prefix=${PG_LOG_LINE_PREFIX:-%m [%p] sqlstate=%e %q%u@%d/%h app=%a }",
+      ]
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+      POSTGRES_DB: ${POSTGRES_DB:-postgres}
+    volumes:
+      # Host bind path parameterized so a second vibe site on the same box uses a
+      # DISTINCT data dir (never shares the co-hosted site's /next-vibe-db-data).
+      - ${PG_DATA_HOST_DIR:-/next-vibe-db-data}:/var/lib/postgresql/data
+    networks:
+      - app-network
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-postgres}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  # ── Redis: cross-instance WebSocket pub/sub (stream tokens, cache invalidation) ──
+  # Internal-only (no published port). Enabled on the app via WS_PUBSUB_TYPE=redis.
+  # Flip WS_PUBSUB_TYPE back to "local" in .env to revert to single-instance mode.
+  redis:
+    image: redis:7-alpine
+    container_name: ${REDIS_CONTAINER_NAME:-prod-redis}
+    restart: unless-stopped
+    # Bound the json-file log on disk (see postgres note above).
+    logging:
+      driver: json-file
+      options:
+        max-size: ${LOG_MAX_SIZE:-20m}
+        max-file: ${LOG_MAX_FILE:-5}
+    # appendonly persistence so queued/last state survives a restart.
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redis-data:/data
+    networks:
+      - app-network
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 5s
+
+  # ── MinIO: self-hosted S3-compatible object storage for chat/media files ──
+  # Internal-only (no published port) - the app proxies every file through its own
+  # /threads/files route, so the bucket never needs to be publicly reachable.
+  # Enabled on the app via CHAT_STORAGE_TYPE=s3. Flip back to "filesystem" to revert.
+  # NOTE: image is Chainguard's (cgr.dev), NOT docker.io/minio/minio. As of 2025
+  # MinIO's own Docker Hub + quay.io images are gated behind a registry login, so
+  # `docker compose up` cannot pull them on a box without MinIO creds. The
+  # Chainguard image is a drop-in, freely pullable, and ships a shell + the `mc`
+  # client (used below for init), so no separate minio/mc image is needed.
+  minio:
+    image: cgr.dev/chainguard/minio:latest
+    container_name: ${MINIO_CONTAINER_NAME:-prod-minio}
+    restart: unless-stopped
+    # Bound the json-file log on disk (see postgres note above).
+    logging:
+      driver: json-file
+      options:
+        max-size: ${LOG_MAX_SIZE:-20m}
+        max-file: ${LOG_MAX_FILE:-5}
+    command: ["server", "/data", "--console-address", ":9001"]
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-minioadmin}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-minioadmin}
+    volumes:
+      - minio-data:/data
+    networks:
+      - app-network
+    # `mc ready` probes the local server's cluster-readiness endpoint. The image
+    # ships mc, so no extra tooling is needed. `local` is mc's implicit alias for
+    # the host it runs on only after configuring; use an explicit one-off alias.
+    healthcheck:
+      test: ["CMD", "mc", "ready", "--json", "local"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  # ── One-shot: create the bucket on first start (idempotent, --ignore-existing) ──
+  # Same Chainguard image (has a shell + mc). Waits for minio to be healthy, then
+  # creates the bucket and makes sure it is private (app proxies every file).
+  minio-init:
+    image: cgr.dev/chainguard/minio:latest
+    container_name: ${MINIO_INIT_CONTAINER_NAME:-prod-minio-init}
+    depends_on:
+      minio:
+        condition: service_healthy
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-minioadmin}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-minioadmin}
+      S3_BUCKET: ${S3_BUCKET:-chat-media}
+    entrypoint: >
+      /bin/sh -c "
+      mc alias set remote http://minio:9000 $$MINIO_ROOT_USER $$MINIO_ROOT_PASSWORD;
+      mc mb --ignore-existing remote/$$S3_BUCKET;
+      mc anonymous set none remote/$$S3_BUCKET;
+      echo 'minio bucket ready:' $$S3_BUCKET;
+      "
+    networks:
+      - app-network
+
+  app:
+    # Pulled from the registry by default (see: vibe image-push + scripts/install-docker.sh) -
+    # the deploy server no longer builds this image itself (webpack build peaks ~7.5GB, which
+    # was OOM-killing the box alongside the still-running old app container + postgres on a
+    # 16GB VPS). `build:` below is kept only as a manual/local fallback (`docker compose build
+    # app`) - the sanctioned build path is `vibe image-push`, which calls `docker buildx build`
+    # directly and passes none of the args below, so no secret ever needs to reach that build.
+    image: ${DOCKER_IMAGE_NAME:-ghcr.io/techfreaque/next-vibe-app}:${DOCKER_IMAGE_TAG:-latest}
+    build:
+      context: .
+      dockerfile: Dockerfile
+      # BEGIN_GENERATED_ENV_ARGS
+      args: {}
+      # END_GENERATED_ENV_ARGS
+    # Parameterized so the app can run as MULTIPLE coexisting instances (HA):
+    # each node sets APP_CONTAINER_NAME uniquely, and on a node that already
+    # runs another vibe site (Server 2 / the co-hosted site) it also sets APP_HOST_*
+    # ports to 0 (see docker-compose.ha.yml, which drops host ports entirely and
+    # routes via caddy-docker-proxy labels over the private net). Defaults keep
+    # Server 1 EXACTLY as before.
+    container_name: ${APP_CONTAINER_NAME:-next-vibe-app}
+    restart: unless-stopped
+    # Bound the EPHEMERAL per-container json-file log so a busy prod box can
+    # never fill the disk with app logs. This is NOT durable on its own: the
+    # json-file lives under /var/lib/docker/containers/<id>/ and is wiped every
+    # time the container is recreated (every deploy). Durable history is handled
+    # by the deploy script (install-docker.sh), which
+    # archive `docker logs <app>` to the host LOG_ARCHIVE_DIR (default
+    # /opt/next-vibe/logs) BEFORE each --force-recreate, so a redeploy no longer
+    # wipes the outgoing container's history. Override LOG_MAX_SIZE/LOG_MAX_FILE
+    # in .env to tune the live-tail retention. 14 x 50 MB covers a container
+    # that lives a week without a deploy (busiest node: about 75 MB a day);
+    # rotated files are gzipped, so that is roughly 120 MB on disk.
+    logging:
+      driver: json-file
+      options:
+        max-size: ${LOG_MAX_SIZE:-50m}
+        max-file: ${LOG_MAX_FILE:-14}
+        compress: "true"
+    # Graceful-stream-drain (G1): give the app time to finish in-flight AI
+    # streams on SIGTERM before Docker SIGKILLs it. Must exceed the app's
+    # STREAM_DRAIN_TIMEOUT_MS + margin (vibe start waits drain+15s).
+    stop_grace_period: ${APP_STOP_GRACE_PERIOD:-120s}
+    env_file: .env
+    environment:
+      NODE_ENV: production
+      DATABASE_URL: postgres://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@postgres:5432/${POSTGRES_DB:-postgres}?schema=public
+      CHAT_STORAGE_TYPE: ${CHAT_STORAGE_TYPE}
+      CHAT_STORAGE_PATH: ${CHAT_STORAGE_PATH:-/app/uploads/chat}
+      VIBE_DISABLE_PROXY: ${VIBE_DISABLE_PROXY:-false}
+      # ── WebSocket pub/sub (Redis) — set WS_PUBSUB_TYPE=redis in .env to enable HA ──
+      WS_PUBSUB_TYPE: ${WS_PUBSUB_TYPE:-local}
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379}
+      # ── Object storage (MinIO / S3) — set CHAT_STORAGE_TYPE=s3 in .env to enable HA ──
+      # Internal endpoint; forcePathStyle is set by the adapter. Leave S3_PUBLIC_URL_BASE
+      # UNSET so files are proxied through the app and MinIO stays private.
+      S3_ENDPOINT: ${S3_ENDPOINT:-http://minio:9000}
+      S3_REGION: ${S3_REGION:-us-east-1}
+      S3_BUCKET: ${S3_BUCKET:-chat-media}
+      # App's S3 creds are the MinIO root creds (single source of truth).
+      S3_ACCESS_KEY_ID: ${MINIO_ROOT_USER:-minioadmin}
+      S3_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD:-minioadmin}
+    volumes:
+      # Mount volume for local file storage (filesystem mode / pre-migration source).
+      # Host path parameterized so a second vibe site on the same box uses a
+      # DISTINCT uploads dir (never shares the co-hosted site's /next-vibe-uploads).
+      - ${UPLOADS_HOST_DIR:-/next-vibe-uploads}:/app/uploads
+      - error-log-spool:/app/.tmp/error-log-spool
+      # Keep the generated self-host identity across image upgrades.
+      - instance-identities:/root/.vibe/instances
+      # Host per-container CPU ring (ha/edge-lb/steal-shed.py, HA_HOST_CPU_FILE),
+      # read into event loop lag rows. Absent on hosts without the HA scripts.
+      - /run/ha-host-cpu:/run/ha-host-cpu:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      minio-init:
+        condition: service_completed_successfully
+    # Direct mode derives HTTP's listen port from NEXT_PUBLIC_APP_URL
+    # (default 3000) and starts its WebSocket sidecar on that port + 1000.
+    # Set APP_HOST_PORT and APP_WS_HOST_PORT to those ports for co-located sites.
+    ports:
+      - "${APP_HOST_PORT:-3000}:${APP_HOST_PORT:-3000}"
+      # On HA S1, set VIBE_DISABLE_PROXY=false and HA_DB_ADMISSION=true in
+      # .env. Both protocols use Bun on 3000. APP_WS_PUBLISH=192.0.2.1:4000:3000
+      # keeps the old WireGuard WebSocket address usable during rollback.
+      - "${APP_WS_PUBLISH:-${APP_WS_HOST_PORT:-4000}:${APP_WS_HOST_PORT:-4000}}"
+    networks:
+      - app-network
+      - caddy_internal
+    labels:
+      caddy_internal: ${NEXT_PUBLIC_APP_URL}
+      caddy_internal.reverse_proxy: "{{upstreams 3000}}"
+
+networks:
+  app-network:
+    driver: bridge
+  caddy_internal:
+    external: true
+
+volumes:
+  error-log-spool:
+  instance-identities:
+  redis-data:
+  minio-data:

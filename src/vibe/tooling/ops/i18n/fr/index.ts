@@ -1,0 +1,86 @@
+import type { translations as enTranslations } from "../en";
+
+export const translations: typeof enTranslations = {
+  title: "État des opérations",
+  description:
+    "Consultez les tâches ouvertes, les agents de développement, les quotas et les entrées de journal non résolues.",
+  read: "Consulter l’état",
+  instance: "Instance de production",
+  instanceDescription:
+    "Laissez ce champ vide pour utiliser l’instance de production configurée.",
+  refresh: "Actualiser les quotas",
+  refreshDescription:
+    "Demandez de nouvelles mesures si les données en cache sont anciennes.",
+  snapshot: "État",
+  tasks: "Tâches de projet ouvertes",
+  agents: "Agents de code et résultats récents",
+  quota: "Quotas d’abonnement",
+  errors: "Entrées non résolues",
+  errorDescription:
+    "Comptez les groupes d’erreurs et d’avertissements non résolus sans charger leur contenu.",
+  open: "Groupes ouverts",
+  recent: "Signalés dans la dernière heure",
+  unavailable: "Indisponible",
+  local: "Local",
+  shown: "{{shown}} sur {{total}} affichés",
+  recommendation: "Source suggérée",
+  error: "Impossible de consulter les données opérationnelles.",
+  deploy: "Révision en production",
+  head: "HEAD local",
+  deployed: "Révision en cours d’exécution",
+  commitsAhead: "Commits depuis le déploiement",
+  stale: "Mesure ancienne",
+  started: "Démarrage",
+  readOnlyQuery: "Requête en lecture seule",
+  quotaAge: "Mesure datant de {{hours}} h",
+  release: {
+    title: "Déploiement en production",
+    description:
+      "Contrôlez un commit, mettez à jour les deux nœuds de production et vérifiez le déploiement depuis les deux points d’entrée.",
+    commit: "Commit",
+    mode: "Action",
+    modeDescription:
+      "Vérifiez le déploiement en cours, contrôlez ou déployez un commit, reprenez un déploiement ou un retour arrière interrompu, ou revenez à l’image précédente enregistrée. Le retour arrière vide et restaure un nœud à la fois, puis vérifie les deux.",
+    commitDescription:
+      "Commit à contrôler, déployer ou vérifier. Pour un retour arrière, laissez HEAD pour utiliser l’image enregistrée ou indiquez la version à rétablir.",
+    checked: "Le commit a passé les contrôles de déploiement",
+    verified: "Les deux nœuds et points d’entrée ont été vérifiés",
+    complete: "Déploiement terminé",
+    blocked: "Le déploiement nécessite une intervention",
+    nodeMismatch: "Les nœuds actifs ne correspondent pas au commit cible.",
+    browserFailed:
+      "Le test en navigateur a échoué sur au moins un point d’entrée.",
+    edgeReportFailed:
+      "Impossible de lire le rapport d’erreurs des points d’entrée.",
+    rollFailed: "Le déploiement a échoué. Consultez le journal image-push.",
+    interruptedRoll:
+      "Le déploiement a démarré. Inspectez les deux nœuds avant de réessayer.",
+    browser: "Tests en navigateur réussis · S1 {{s1}} · S2 {{s2}}",
+    edge: "Réponses envoyées aux utilisateurs · 502 {{user502}} · 503 {{user503}} · 504 {{user504}}",
+    configMissing:
+      "Configurez les deux nœuds HA et les commandes de vérification.",
+    locked: "Une autre opération de déploiement est en cours.",
+    noCheckpoint:
+      "Aucun déploiement ni retour arrière enregistré pour ce commit.",
+    takeover: "Reprendre la main sur un déploiement mort",
+    takeoverDescription:
+      "Récupère le verrou du nœud d’un déploiement mort sans l’avoir libéré. Possible seulement après 2 minutes sans signe de vie et si aucune de ses étapes ne tourne encore sur le nœud.",
+    rollbackNodes: "Nœuds concernés par le retour arrière : {{nodes}}",
+    migrationsSince:
+      "La base contient des migrations inconnues de cette version : {{migrations}}. L’ancien code tourne sur le nouveau schéma.",
+    migrationsUnknown:
+      "Impossible de savoir si des migrations ont eu lieu depuis cette version. Contrôlez le schéma avant de vous fier à l’ancien code.",
+    nodeUnavailable:
+      "Impossible de lire les conteneurs de l’application sur les deux nœuds. Cette étape n’a rien modifié.",
+    noRollbackImage:
+      "Un nœud n’a pas d’image de retour arrière enregistrée. Déployez plutôt un commit corrigé.",
+    rollbackIsRunning:
+      "L’image de retour arrière enregistrée est déjà en service.",
+    rollbackAmbiguous:
+      "Les nœuds n’ont pas de version commune à rétablir. Précisez-la avec --commit.",
+    rollbackChanged:
+      "Un nœud exécute désormais une image étrangère à ce retour arrière. Lancez-en un nouveau ou déployez un commit.",
+    rollbackFailed:
+      "Le retour arrière s’est arrêté. Consultez le journal de drainage, puis continuez avec --mode=resume.",
+  },
+};

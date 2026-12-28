@@ -1,0 +1,342 @@
+"use client";
+
+import { DefaultFolderId } from "next-vibe/core/execution-context";
+import type { CountryLanguage } from "next-vibe/core/i18n/core/config";
+import type { ErrorResponseType } from "next-vibe/core/route/response.schema";
+import { parseError } from "next-vibe/core/utils/parse-error";
+import type { JwtPayloadType } from "next-vibe/identity/auth/types";
+import type { EndpointLogger } from "next-vibe/logger/types";
+import { useToast } from "next-vibe/ui/hooks/use-toast";
+import { storage } from "next-vibe/ui/lib/storage";
+import { apiClient } from "next-vibe/unified-ui/hooks/store";
+import { useEndpoint } from "next-vibe/unified-ui/hooks/use-endpoint";
+import { useCallback, useEffect, useState } from "react";
+import { create } from "zustand";
+
+import type { ChatModelId } from "../../ai-stream/models";
+import { getClientAvailability } from "../../env-availability-store";
+import { useChatFavorites } from "../../skills/favorites/hooks/hooks";
+import { useChatStore } from "../hooks/store";
+import { getIncognitoThread } from "../incognito/storage";
+import threadById from "../threads/[threadId]/definition";
+import messagesByThread from "../threads/[threadId]/messages/definition";
+import { ChatSettingsRepositoryClient } from "./repository-client";
+import {
+  type ChatSelection,
+  composerSelectionSchema,
+  ownsComposerSelection,
+  resolveComposerSelection,
+  shouldRefetchThreadSelectionOnFocus,
+  shouldVerifyIncognitoThreadBeforePatch,
+  usesBrowserComposerSelection,
+} from "./thread-selection";
+
+interface PendingSelection {
+  selection: ChatSelection;
+  save: Promise<ErrorResponseType | null>;
+}
+
+// The composer and inline message editors share picks and their pending saves.
+const useComposerSelections = create<{
+  local: Record<string, ChatSelection | null | undefined>;
+  pending: Record<string, PendingSelection | undefined>;
+}>(() => ({ local: {}, pending: {} }));
+
+export interface ComposerSelectionScope {
+  selection: ChatSelection;
+  ready: boolean;
+  pendingSave: Promise<ErrorResponseType | null> | undefined;
+  select: (selection: ChatSelection) => Promise<ErrorResponseType | null>;
+  selectFavorite: (favorite: {
+    id: string;
+    skillId: string;
+    modelId: ChatModelId | null;
+  }) => Promise<ErrorResponseType | null>;
+}
+
+export function useThreadSelection(params: {
+  threadId: string | null;
+  rootFolderId: DefaultFolderId;
+  account: ChatSelection;
+  user: JwtPayloadType;
+  logger: EndpointLogger;
+  locale: CountryLanguage;
+}): ComposerSelectionScope | null {
+  const { threadId, rootFolderId, account, user, logger, locale } = params;
+  const { toast } = useToast();
+  const urlPathParams = { threadId: threadId ?? "" };
+  const requestData = { rootFolderId };
+  const identity = user.isPublic ? user.leadId : user.id;
+  const scopeKey = threadId ? `chat-composer:${identity}:${threadId}` : null;
+  const provisional = useChatStore(
+    (state) => threadId !== null && state.pendingNewThreadIds.has(threadId),
+  );
+  // A thread this tab already knows was deleted (locally or via a `gone` 404)
+  // must not fire `threadById.GET` again (prod b0W3c1W776mVdpyM).
+  const isDeleted = useChatStore(
+    (state) => threadId !== null && state.deletedThreadIds.has(threadId),
+  );
+  // Incognito threads live only in local browser storage. A restored tab or
+  // bookmarked `/threads/incognito/:id` URL whose thread was cleared is normal
+  // and must not fire `threadById.GET` (404 warning) or stall `waiting` forever
+  // (prod EqRD_5RH8GaYkleH + Eb67Gp6Hl-r35t_c 12-20 18:31Z / 18:49Z).
+  const needsIncognitoCheck =
+    rootFolderId === DefaultFolderId.INCOGNITO &&
+    threadId !== null &&
+    !provisional;
+  const [incognitoLookup, setIncognitoLookup] = useState<{
+    threadId: string;
+    exists: boolean;
+  } | null>(null);
+  useEffect(() => {
+    if (!needsIncognitoCheck || !threadId) {
+      return undefined;
+    }
+    let current = true;
+    void getIncognitoThread(threadId, logger).then((stored) => {
+      if (current) {
+        setIncognitoLookup({ threadId, exists: stored !== null });
+      }
+      return undefined;
+    });
+    return (): void => {
+      current = false;
+    };
+  }, [needsIncognitoCheck, threadId, logger]);
+  const incognitoChecked =
+    needsIncognitoCheck && incognitoLookup?.threadId === threadId;
+  const incognitoExists = incognitoChecked && incognitoLookup.exists;
+  const incognitoMissing = incognitoChecked && !incognitoLookup.exists;
+  const thread = useEndpoint(
+    threadById,
+    {
+      read: {
+        urlPathParams,
+        initialState: requestData,
+        queryOptions: {
+          enabled:
+            !!threadId &&
+            !provisional &&
+            !isDeleted &&
+            (!needsIncognitoCheck || incognitoExists),
+          refetchOnWindowFocus:
+            shouldRefetchThreadSelectionOnFocus(rootFolderId),
+          onError: ({ error }) => {
+            if (threadId && error.gone === true) {
+              useChatStore.getState().markThreadDeleted(threadId);
+            }
+          },
+        },
+      },
+    },
+    logger,
+    user,
+  ).read;
+  const details = thread?.isLoadingFresh ? undefined : thread?.data;
+  const owned =
+    details !== undefined &&
+    (rootFolderId === DefaultFolderId.INCOGNITO ||
+      ownsComposerSelection(user, details));
+  const localKey =
+    owned && usesBrowserComposerSelection(details.rootFolderId)
+      ? scopeKey
+      : null;
+  const legacy =
+    owned && details.defaultModel === null && details.defaultSkill === null;
+  const messages = useEndpoint(
+    messagesByThread,
+    {
+      read: {
+        // Only an old thread without a saved choice reads its messages. Named
+        // by its id, a switched-off read still follows the thread's cache and
+        // rendered the composer for every piece of a streaming answer.
+        urlPathParams: legacy ? urlPathParams : { threadId: "" },
+        initialState: requestData,
+        queryOptions: { enabled: legacy, staleTime: Infinity },
+      },
+    },
+    logger,
+    user,
+  ).read;
+  const { favorites, endpoint: favoritesEndpoint } = useChatFavorites(logger, {
+    activeFavoriteId: account.activeFavoriteId,
+  });
+
+  const local = useComposerSelections((choices) =>
+    scopeKey ? choices.local[scopeKey] : undefined,
+  );
+  const pending = useComposerSelections((choices) =>
+    scopeKey ? choices.pending[scopeKey] : undefined,
+  );
+
+  useEffect(() => {
+    if (!localKey || local !== undefined) {
+      return undefined;
+    }
+    let current = true;
+    void storage.getItem(localKey, logger).then((value) => {
+      if (!current) {
+        return undefined;
+      }
+      let selection: ChatSelection | null = null;
+      if (value) {
+        try {
+          selection =
+            composerSelectionSchema.safeParse(JSON.parse(value)).data ?? null;
+        } catch (error) {
+          logger.error(
+            "Could not read the saved thread selection",
+            parseError(error),
+          );
+        }
+      }
+      useComposerSelections.setState((choices) =>
+        choices.local[localKey] === undefined
+          ? { local: { ...choices.local, [localKey]: selection } }
+          : choices,
+      );
+      return undefined;
+    });
+    return (): void => {
+      current = false;
+    };
+  }, [localKey, local, logger]);
+
+  const threadReadFailed = thread?.response?.success === false;
+  const waiting =
+    (!provisional &&
+      !isDeleted &&
+      !incognitoMissing &&
+      !threadReadFailed &&
+      details === undefined) ||
+    (legacy &&
+      (!messages?.response ||
+        messages.isLoadingFresh ||
+        favoritesEndpoint.read?.isLoadingFresh)) ||
+    (!!localKey && local === undefined);
+  const unreadLegacy = legacy && messages?.response?.success === false;
+  const selection =
+    pending?.selection ??
+    (!owned || localKey ? local : null) ??
+    (waiting || unreadLegacy
+      ? { ...account, selectedModel: null }
+      : owned
+        ? resolveComposerSelection({
+            thread: details,
+            account,
+            messages:
+              messages?.data?.messages.filter(
+                (message) => message.threadId === threadId,
+              ) ?? [],
+            favorites,
+          })
+        : account);
+
+  const writeRoot = owned ? details.rootFolderId : null;
+  const select = useCallback<ComposerSelectionScope["select"]>(
+    async (chosen) => {
+      if (!threadId || !scopeKey) {
+        return null;
+      }
+      if (!writeRoot) {
+        // Viewers can choose what they send without changing the owner or their account.
+        useComposerSelections.setState((choices) => ({
+          local: { ...choices.local, [scopeKey]: chosen },
+        }));
+        return null;
+      }
+      const earlier = useComposerSelections.getState().pending[scopeKey]?.save;
+      const save = async (): Promise<ErrorResponseType | null> => {
+        await earlier;
+        if (localKey) {
+          await storage.setItem(localKey, JSON.stringify(chosen), logger);
+          useComposerSelections.setState((choices) => ({
+            local: { ...choices.local, [localKey]: chosen },
+          }));
+          return null;
+        }
+        const defaults = {
+          defaultModel: chosen.selectedModel,
+          defaultSkill: chosen.selectedSkill,
+          defaultFavoriteId: chosen.activeFavoriteId,
+        };
+        if (useChatStore.getState().deletedThreadIds.has(threadId)) {
+          return null;
+        }
+        if (
+          shouldVerifyIncognitoThreadBeforePatch(writeRoot) &&
+          !(await getIncognitoThread(threadId, logger))
+        ) {
+          useChatStore.getState().markThreadDeleted(threadId);
+          return null;
+        }
+        const result = await apiClient.mutate(
+          threadById.PATCH,
+          logger,
+          user,
+          { rootFolderId: writeRoot, ...defaults },
+          { threadId },
+          locale,
+        );
+        if (!result.success) {
+          toast({ title: result.message, variant: "destructive" });
+          return result;
+        }
+        apiClient.updateEndpointData(
+          threadById.GET,
+          logger,
+          (old) =>
+            old?.success ? { ...old, data: { ...old.data, ...defaults } } : old,
+          { urlPathParams: { threadId } },
+        );
+        return null;
+      };
+      const saved = save();
+      useComposerSelections.setState((choices) => ({
+        pending: {
+          ...choices.pending,
+          [scopeKey]: { selection: chosen, save: saved },
+        },
+      }));
+      try {
+        return await saved;
+      } finally {
+        useComposerSelections.setState((choices) => {
+          if (choices.pending[scopeKey]?.save !== saved) {
+            return choices;
+          }
+          const remaining = { ...choices.pending };
+          delete remaining[scopeKey];
+          return { pending: remaining };
+        });
+      }
+    },
+    [threadId, scopeKey, writeRoot, localKey, logger, user, locale, toast],
+  );
+  const selectFavorite = useCallback<ComposerSelectionScope["selectFavorite"]>(
+    (favorite) =>
+      select({
+        activeFavoriteId: favorite.id,
+        selectedSkill: favorite.skillId,
+        selectedModel:
+          favorite.modelId ??
+          ChatSettingsRepositoryClient.resolveVariantModelId({
+            favoriteId: favorite.id,
+            skillId: favorite.skillId,
+            user,
+            availability: getClientAvailability(),
+          }),
+      }),
+    [select, user],
+  );
+
+  return threadId && scopeKey
+    ? {
+        selection,
+        ready: !waiting && !provisional && !pending,
+        pendingSave: pending?.save,
+        select,
+        selectFavorite,
+      }
+    : null;
+}

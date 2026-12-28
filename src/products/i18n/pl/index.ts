@@ -1,0 +1,101 @@
+import type { translations as enTranslations } from "../en";
+
+export const translations: typeof enTranslations = {
+  // Lines of orders and other documents
+  documentLine: {
+    searchProduct: "Nazwa lub numer artykułu",
+    noProduct: "Nie znaleziono produktu.",
+    supplierPrice: "Cena dostawcy",
+    supplierPricesOnSave: "Ceny dostawcy zostaną dodane przy zapisie",
+    item: "Towar lub usługa",
+    itemExample: "Co to jest?",
+    quantity: "Ilość",
+    unitPrice: "Cena jedn.",
+    discount: "Rabat %",
+    taxRate: "VAT",
+    otherRate: "Inna stawka",
+    total: "Razem",
+    net: "Netto",
+    add: "Dodaj pozycję",
+    remove: "Usuń pozycję",
+    empty: "Nie ma jeszcze pozycji. Można je dodać także później.",
+    invalid: "Brakuje nazwy, ilości większej od 0 albo ceny.",
+    pick: "Wybierz produkt",
+    linked: "Z listy produktów",
+    unlink: "Odłącz",
+    listPrice: "Cena z cennika",
+    pricesOnSave: "Ceny z cennika zostaną dodane przy zapisie",
+  },
+
+  // Product category
+  category: "Produkty",
+
+  // Enums
+  enums: {
+    productType: {
+      service: "Usługa",
+      physical: "Fizyczny",
+      digital: "Cyfrowy",
+    },
+  },
+
+  // Product summary (single source of truth)
+  summary:
+    "Oferujemy plan Darmowy (bez konta: {{freeCredits}} kredytów/miesiąc, darmowe konto: {{freeCreditsSignedIn}}, konto z newsletterem: {{freeCreditsMax}}) i cztery plany miesięczne: {{subPrice}} za {{subCredits}} kredytów, {{plusPrice}} za {{plusCredits}}, {{proPrice}} za {{proCredits}} i {{ultraPrice}} za {{ultraCredits}}. Subskrybenci doładują konto w każdej chwili pakietami kredytów ({{packPrice}} za {{packCredits}} kredytów), które nigdy nie wygasają.",
+
+  // Free tier product
+  free: {
+    name: "Darmowy plan",
+    description: "Zacznij z darmowymi kredytami - bez karty kredytowej",
+  },
+
+  // Subscription product
+  subscription: {
+    name: "Starter",
+    description:
+      "{{subCredits}} kredytów miesięcznie ze wszystkimi {{modelCount}} modelami AI",
+    longDescription:
+      "Miesięczna subskrypcja z {{subCredits}} kredytów dla wszystkich {{modelCount}} niecenzurowanych modeli AI",
+    price: "Ceny subskrypcji miesięcznej",
+    cta: "Subskrybuj teraz",
+    features: {
+      credits: "{{subCredits}} kredytów miesięcznie",
+      allModels: "Wszystkie {{modelCount}} modeli AI",
+      allFeatures: "Wszystkie funkcje włączone",
+      cancel: "Anuluj w dowolnym momencie",
+    },
+  },
+
+  // Higher subscription tiers (credits and prices come from config)
+  subscriptionPlus: {
+    name: "Plus",
+  },
+  subscriptionPro: {
+    name: "Pro",
+  },
+  subscriptionUltra: {
+    name: "Ultra",
+  },
+
+  // Credit pack product
+  creditPack: {
+    name: "Pakiet kredytów",
+    description:
+      "Dostępny tylko z aktywną subskrypcją. Kredyty z pakietów nie tracą ważności.",
+    longDescription:
+      "Kończą się kredyty przed odnowieniem? Dokup pakiet. Pakiety dochodzą do kredytów miesięcznych i nigdy nie wygasają.",
+    features: {
+      credits: "{{packCredits}} kredytów na pakiet",
+      allModels: "Wszystkie {{modelCount}} modeli AI włączone",
+      allFeatures: "Wszystkie funkcje włączone",
+      multiple: "Kup wiele pakietów",
+      permanent: "Kredyty nigdy nie wygasają",
+    },
+  },
+
+  // Duży pakiet kredytów: wycofany, widoczny tylko w starych zakupach.
+  creditPackLarge: {
+    name: "Duży pakiet kredytów (wycofany)",
+    description: "Już niedostępny. Kupione kredyty zostają ważne.",
+  },
+};

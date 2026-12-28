@@ -1,0 +1,25 @@
+/**
+ * Chat Threads Client-Side Route Handler
+ * Mirrors server route.ts structure but uses client repository (localStorage)
+ * Handles GET (list) requests for incognito threads
+ */
+
+import { Methods } from "next-vibe/core/definition/enums";
+import { clientEndpointsHandler } from "next-vibe/core/route/client-multi";
+
+import { initIncognitoAccount } from "../incognito/account";
+import definitions from "./definition";
+import { ChatThreadsRepositoryClient } from "./repository-client";
+
+/**
+ * Client-side handlers - mirrors server route structure exactly
+ */
+export const { GET } = clientEndpointsHandler({
+  endpoint: definitions,
+  [Methods.GET]: {
+    handler: ({ data, logger, locale, user }) => {
+      initIncognitoAccount(user);
+      return ChatThreadsRepositoryClient.getThreads(data, logger, locale);
+    },
+  },
+});

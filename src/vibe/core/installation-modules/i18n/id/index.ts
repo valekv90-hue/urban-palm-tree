@@ -1,0 +1,87 @@
+import type { translations as enTranslations } from "../en";
+
+export const translations: typeof enTranslations = {
+  title: "Modul",
+  change: "Ubah modul",
+  description: "Pilih modul yang tersedia di instalasi ini.",
+  loading: "Memuat modul…",
+  enabled: "Aktif",
+  disabled: "Nonaktif",
+  locked: "Semua modul tersedia di instalasi ini.",
+  requiredBy: "Dipakai oleh {{names}}",
+  requires: "Perlu {{names}}",
+  background:
+    "Pembayaran, pencatatan otomatis, dan tugas penting tetap berjalan meski modul dinonaktifkan.",
+  changeOn: "Mengaktifkan modul ini juga akan mengaktifkan {{names}}.",
+  changeOff: "Menonaktifkan modul ini juga akan menonaktifkan {{names}}.",
+  apply: "Terapkan perubahan",
+  cancel: "Batal",
+  reviewFirst: "Periksa modul yang terdampak, lalu konfirmasikan perubahan.",
+  changed: "Pengaturan modul telah berubah. Periksa dan coba lagi.",
+  unavailable: "Pengaturan modul tidak tersedia.",
+  denied:
+    "Modul {{module}} sedang nonaktif. Admin dapat mengaktifkannya di Pengaturan > Modul.",
+  preview: "Tinjau perubahan",
+  modules: {
+    invoicing: {
+      name: "Pelanggan dan faktur",
+      description: "Penagihan rutin dan pengingat pembayaran tetap berjalan.",
+    },
+    purchasing: {
+      name: "Pembelian dan pengeluaran",
+      description: "Catat pembelian, tagihan pemasok, dan pengeluaran.",
+    },
+    accounting: {
+      name: "Pembukuan dan pajak",
+      description: "Kelola pembukuan dan siapkan laporan pajak.",
+    },
+    bank: {
+      name: "Bank",
+      description: "Impor dan cocokkan transaksi bank.",
+    },
+    stock: {
+      name: "Stok dan produk",
+      description: "Kelola produk dan pantau stok.",
+    },
+    pointOfSale: {
+      name: "Kasir",
+      description: "Terima pembayaran dan catat penjualan di kasir.",
+    },
+    projects: {
+      name: "Proyek",
+      description: "Rencanakan proyek dan catat waktu kerja.",
+    },
+    people: {
+      name: "Karyawan",
+      description: "Kelola karyawan, cuti, dan jadwal kerja.",
+    },
+    assets: {
+      name: "Aset",
+      description: "Catat aset dan penyusutannya.",
+    },
+    sales: {
+      name: "Penjualan dan kontrak",
+      description: "Pantau peluang penjualan dan kontrak.",
+    },
+    marketing: {
+      name: "Buletin dan calon pelanggan",
+      description: "Kirim buletin dan tindak lanjuti calon pelanggan.",
+    },
+    support: {
+      name: "Dukungan dan email",
+      description: "Tangani tiket bantuan dan kotak masuk bersama.",
+    },
+    documents: {
+      name: "Dokumen",
+      description: "Simpan dan cari dokumen bisnis.",
+    },
+    ai: {
+      name: "Chat AI",
+      description: "Chat dengan AI dan buat konten multimedia.",
+    },
+    reports: {
+      name: "Laporan",
+      description: "Tinjau anggaran dan kinerja bisnis.",
+    },
+  },
+};

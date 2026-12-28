@@ -1,0 +1,32 @@
+import { Box, Text } from "ink";
+import type { JSX } from "react";
+
+import { useIsMcp } from "../../../unified-ui/_shared/use-widget-context";
+import type { MarkdownEditorProps } from "../../web/components/markdown-editor";
+
+export type {
+  MarkdownEditorProps,
+  ToolbarAction,
+} from "../../web/components/markdown-editor";
+
+// MarkdownEditor in CLI: show the current markdown value as plain text.
+// No WYSIWYG editing - the terminal can't render a rich text editor.
+// In MCP: return null (editors are interactive UI, not useful for AI).
+export function MarkdownEditor({
+  value,
+  placeholder,
+}: MarkdownEditorProps): JSX.Element | null {
+  const isMcp = useIsMcp();
+
+  if (isMcp) {
+    return null;
+  }
+
+  const content = value !== undefined && value !== "" ? value : placeholder;
+
+  return (
+    <Box flexDirection="column" borderStyle="single">
+      <Text dimColor>{content}</Text>
+    </Box>
+  );
+}

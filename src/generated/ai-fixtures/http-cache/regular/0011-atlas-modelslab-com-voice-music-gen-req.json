@@ -1,0 +1,14 @@
+{
+  "url": "https://modelslab.com/api/v7/voice/music-gen",
+  "method": "POST",
+  "headers": {
+    "Content-Type": "application/json"
+  },
+  "body": {
+    "key": "[redacted]",
+    "model_id": "sonauto_song",
+    "prompt": "upbeat electronic remix",
+    "duration": 8,
+    "init_audio": "https://d.uguu.se/YwXTDQyH.mp3"
+  }
+}

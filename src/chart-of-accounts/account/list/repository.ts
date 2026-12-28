@@ -1,0 +1,222 @@
+/**
+ * Chart of Accounts — Account List Repository
+ */
+
+import "server-only";
+
+import { and, count, eq, inArray, lt, sql } from "drizzle-orm";
+import type { CountryLanguage } from "next-vibe/core/i18n/core/config";
+import type { ResponseType } from "next-vibe/core/route/response.schema";
+import {
+  ErrorResponseTypes,
+  fail,
+  success,
+} from "next-vibe/core/route/response.schema";
+import { parseError } from "next-vibe/core/utils/parse-error";
+import { db } from "next-vibe/database";
+import type { EndpointLogger } from "next-vibe/logger/types";
+
+import { companies, companyMembers } from "@/companies/db";
+import { CompanyMemberRole } from "@/companies/enum";
+import { CompanyAuthRepository } from "@/companies/repository";
+
+import { accountNodes, journalEntries, journalEntryLines } from "../../db";
+import { AccountType, ledgerEntryStatuses, LineType } from "../../enum";
+import { nextAccountingDay } from "../../shared/journal-validation";
+import { templateAccountLabel } from "../../templates/labels";
+import type { CoaAccountListRequestOutput } from "./definition";
+import { scopedTranslation } from "./i18n";
+
+export class CoaAccountListRepository {
+  static async listAccounts(
+    data: CoaAccountListRequestOutput,
+    userId: string,
+    logger: EndpointLogger,
+    locale: CountryLanguage,
+  ): Promise<
+    ResponseType<{
+      total: number;
+      accounts: Array<{
+        id: string;
+        code: string;
+        name: string;
+        /** Stored official name when `name` shows a translated template label. */
+        officialName: string | null;
+        type: string;
+        subtype: string;
+        parentId: string | null;
+        isPostable: boolean;
+        isActive: boolean;
+        isSystem: boolean;
+        description: string | null;
+        sortOrder: number;
+        companyId: string;
+        balances?: { currency: string; amount: number }[];
+      }>;
+    }>
+  > {
+    try {
+      let companyIds: string[];
+
+      if (data.companyId) {
+        // Verify VIEWER+ company membership for the specific company
+        const authResult = await CompanyAuthRepository.requireMember(
+          userId,
+          data.companyId,
+          CompanyMemberRole.VIEWER,
+          logger,
+          locale,
+        );
+        if (!authResult.success) {
+          return authResult;
+        }
+        companyIds = [data.companyId];
+      } else {
+        // No companyId — return data across all companies user is member of
+        const memberRows = await db
+          .select({ companyId: companyMembers.companyId })
+          .from(companyMembers)
+          .innerJoin(companies, eq(companies.id, companyMembers.companyId))
+          .where(
+            and(
+              eq(companyMembers.userId, userId),
+              eq(companyMembers.isActive, true),
+              // Deactivated companies stay out of "all my companies" lists.
+              eq(companies.isActive, true),
+            ),
+          );
+        companyIds = memberRows.map((r) => r.companyId);
+        if (companyIds.length === 0) {
+          return success({ total: 0, accounts: [] });
+        }
+      }
+
+      const where = and(
+        inArray(accountNodes.companyId, companyIds),
+        data.postableOnly ? eq(accountNodes.isPostable, true) : undefined,
+        data.postableOnly ? eq(accountNodes.isActive, true) : undefined,
+        data.subtypes?.length
+          ? inArray(accountNodes.subtype, data.subtypes)
+          : undefined,
+      );
+
+      const [{ value: total }] = await db
+        .select({ value: count() })
+        .from(accountNodes)
+        .where(where);
+
+      const page = data.page ?? 1;
+      const pageSize = data.pageSize ?? 100;
+      const offset = (page - 1) * pageSize;
+
+      const rows = await db
+        .select()
+        .from(accountNodes)
+        .where(where)
+        .orderBy(accountNodes.sortOrder)
+        .limit(pageSize)
+        .offset(offset);
+
+      const balances = new Map<
+        string,
+        { currency: string; amount: number }[]
+      >();
+      if (!data.postableOnly && rows.length) {
+        const amounts = await db
+          .select({
+            accountId: journalEntryLines.accountId,
+            currency: journalEntryLines.currency,
+            debitNet: sql`sum(case
+              when ${journalEntryLines.type} in (${LineType.DEBIT}, 'DEBIT') then ${journalEntryLines.amount}
+              when ${journalEntryLines.type} in (${LineType.CREDIT}, 'CREDIT') then -${journalEntryLines.amount}
+              else 0 end)`.mapWith(Number),
+          })
+          .from(journalEntryLines)
+          .innerJoin(
+            journalEntries,
+            eq(journalEntries.id, journalEntryLines.journalEntryId),
+          )
+          .innerJoin(
+            accountNodes,
+            and(
+              eq(accountNodes.id, journalEntryLines.accountId),
+              eq(accountNodes.companyId, journalEntries.companyId),
+            ),
+          )
+          .where(
+            and(
+              inArray(
+                journalEntryLines.accountId,
+                rows.map(({ id }) => id),
+              ),
+              inArray(journalEntries.status, ledgerEntryStatuses),
+              lt(journalEntries.date, nextAccountingDay(new Date())),
+            ),
+          )
+          .groupBy(journalEntryLines.accountId, journalEntryLines.currency)
+          .orderBy(journalEntryLines.currency);
+        const types = new Map(rows.map(({ id, type }) => [id, type]));
+        for (const row of amounts) {
+          const type = types.get(row.accountId);
+          const debitNormal =
+            type === AccountType.ASSET || type === AccountType.EXPENSE;
+          const existing = balances.get(row.accountId) ?? [];
+          existing.push({
+            currency: row.currency,
+            amount: debitNormal ? row.debitNet : -row.debitNet,
+          });
+          balances.set(row.accountId, existing);
+        }
+      }
+
+      const companyIdsOnPage = [...new Set(rows.map((r) => r.companyId))];
+      const countries = new Map(
+        companyIdsOnPage.length
+          ? (
+              await db
+                .select({ id: companies.id, country: companies.country })
+                .from(companies)
+                .where(inArray(companies.id, companyIdsOnPage))
+            ).map(({ id, country }) => [id, country])
+          : [],
+      );
+
+      return success({
+        total: total ?? 0,
+        accounts: rows.map((r) => {
+          const name = templateAccountLabel(
+            countries.get(r.companyId),
+            r.code,
+            r.name,
+            locale,
+          );
+          return {
+            id: r.id,
+            code: r.code,
+            name,
+            officialName: name === r.name ? null : r.name,
+            type: r.type,
+            subtype: r.subtype,
+            parentId: r.parentId ?? null,
+            isPostable: r.isPostable,
+            isActive: r.isActive,
+            isSystem: r.isSystem,
+            description: r.description ?? null,
+            sortOrder: r.sortOrder,
+            companyId: r.companyId,
+            balances: data.postableOnly
+              ? undefined
+              : (balances.get(r.id) ?? []),
+          };
+        }),
+      });
+    } catch (error) {
+      logger.error("Error listing accounts", parseError(error));
+      const { t } = scopedTranslation.scopedT(locale);
+      return fail({
+        message: t("get.errors.server.title"),
+        errorType: ErrorResponseTypes.INTERNAL_ERROR,
+      });
+    }
+  }
+}

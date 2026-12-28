@@ -1,0 +1,673 @@
+/**
+ * ExecuteTool Widget
+ *
+ * Renders any registered endpoint by toolName via EndpointsPage.
+ * Uses getEndpoint() from generated/endpoint.ts to resolve the endpoint
+ * definition by ID, then renders it with the full form/response UI.
+ *
+ * Watches the parent form's `input` JSON field and passes it as
+ * autoPrefillData (mutations) or urlPathParams (GET/DELETE) so the
+ * embedded endpoint form is pre-filled with the caller's data.
+ */
+
+"use client";
+
+import type { AutocompleteOption } from "next-vibe/ui/components/autocomplete-field";
+import { AutocompleteField } from "next-vibe/ui/components/autocomplete-field";
+import { Button } from "next-vibe/ui/components/button";
+import { Div } from "next-vibe/ui/components/div";
+import {
+  Form,
+  FormField,
+  FormItem,
+  FormLabel,
+  FormMessage,
+} from "next-vibe/ui/components/form/form";
+import { Pre } from "next-vibe/ui/components/pre";
+import { useThemeToggle } from "next-vibe/ui/components/theme-provider";
+import { P } from "next-vibe/ui/components/typography";
+import type { JSX } from "react";
+import { createContext, useContext, useEffect, useMemo, useState } from "react";
+
+import { getEndpoint } from "@/generated/endpoints/endpoint";
+
+import { getFullPath } from "../core/core-utils/path";
+import type { CreateApiEndpointAny } from "../core/definition/endpoint-base";
+import { Methods } from "../core/definition/enums";
+import { useToolList } from "../help-tool/hooks";
+import { VibeFrameHost } from "../platforms/vibe-frame/VibeFrameHost";
+import remoteConnectionListDefinition from "../remote-connection/list/definition";
+import {
+  useWidgetDisabled,
+  useWidgetForm,
+  useWidgetLocale,
+  useWidgetLogger,
+  useWidgetOnCancel,
+  useWidgetOnSubmit,
+  useWidgetPlatform,
+  useWidgetResponseOnly,
+  useWidgetTranslation,
+  useWidgetUser,
+  useWidgetValue,
+} from "../unified-ui/_shared/use-widget-context";
+import { useEndpoint } from "../unified-ui/hooks/use-endpoint";
+import { EndpointRenderer } from "../unified-ui/renderers/web/EndpointRenderer";
+import { EndpointsPage } from "../unified-ui/renderers/web/EndpointsPage";
+import { EXECUTE_TOOL_ALIAS } from "./constants";
+import type definition from "./definition";
+import { scopedTranslation as executeToolScopedTranslation } from "./i18n";
+import { StoredToolRead } from "./stored-tool-read";
+
+const EXECUTE_TOOL_PATH = "vibe/execute-tool";
+const MAX_EXECUTE_TOOL_NESTING_DEPTH = 1;
+const ExecuteToolDepthContext = createContext(0);
+
+/**
+ * Block self-referential execute-tool targets (e.g. a model emitting
+ * `execute-tool` with `{ toolName: "execute-tool", input: ... }`, prod
+ * `00sQZ2p7vbka1In9`). Resolving and mounting `execute-tool` inside
+ * `ExecuteToolWidget` previously recursed via `EndpointsPage` until React's
+ * `commitMutationEffects` overflowed the browser call stack.
+ */
+export function isSelfExecuteToolTarget(
+  toolName: string,
+  resolvedEndpoint?: {
+    readonly path?: readonly string[];
+    readonly aliases?: readonly string[];
+  } | null,
+): boolean {
+  const trimmed = toolName.trim();
+  if (trimmed) {
+    const canonical = getFullPath(trimmed) ?? trimmed;
+    const selfCanonical = getFullPath(EXECUTE_TOOL_ALIAS);
+    if (
+      trimmed === EXECUTE_TOOL_ALIAS ||
+      trimmed === EXECUTE_TOOL_PATH ||
+      (selfCanonical !== null && canonical === selfCanonical)
+    ) {
+      return true;
+    }
+  }
+  if (resolvedEndpoint) {
+    if (
+      resolvedEndpoint.path?.join("/") === EXECUTE_TOOL_PATH ||
+      resolvedEndpoint.aliases?.includes(EXECUTE_TOOL_ALIAS) === true
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function ExecuteToolWidget(): JSX.Element {
+  const form = useWidgetForm<typeof definition.POST>();
+  const locale = useWidgetLocale();
+  const user = useWidgetUser();
+  const logger = useWidgetLogger();
+  const t = useWidgetTranslation<typeof definition.POST>();
+  const disabled = useWidgetDisabled();
+  const responseOnly = useWidgetResponseOnly();
+  const platform = useWidgetPlatform();
+  const onSubmit = useWidgetOnSubmit();
+  const onCancel = useWidgetOnCancel();
+
+  // Get values from form (interactive mode) or widget value (read-only tool call display)
+  const fieldValue = useWidgetValue<typeof definition.POST>();
+
+  const rawToolName = form.watch("toolName") ?? "";
+
+  // Parse remote tool prefix: "hermes__ssh_exec_POST" → instanceId + toolName
+  const remoteInfo = useMemo(() => {
+    const name = rawToolName ?? "";
+    const sepIdx = name.indexOf("__");
+    if (sepIdx === -1) {
+      return { instanceId: undefined, toolName: name };
+    }
+    return {
+      instanceId: name.slice(0, sepIdx),
+      toolName: name.slice(sepIdx + 2),
+    };
+  }, [rawToolName]);
+  const toolName = remoteInfo.toolName;
+  const isRemoteTool = remoteInfo.instanceId !== undefined;
+
+  const inputData = form.watch("input");
+
+  const [resolvedEndpoint, setResolvedEndpoint] =
+    useState<CreateApiEndpointAny | null>(null);
+  const [resolveError, setResolveError] = useState<string | null>(null);
+  const nestingDepth = useContext(ExecuteToolDepthContext);
+  const isSelfTarget = !isRemoteTool && isSelfExecuteToolTarget(toolName);
+  const isNestingBlocked =
+    isSelfTarget || nestingDepth >= MAX_EXECUTE_TOOL_NESTING_DEPTH;
+
+  // Nothing to resolve - drop any previous resolution (adjust state during render)
+  const isResolvable = !!toolName && !isRemoteTool && !isNestingBlocked;
+  if (!isResolvable && (resolvedEndpoint !== null || resolveError !== null)) {
+    setResolvedEndpoint(null);
+    setResolveError(null);
+  }
+
+  useEffect((): (() => void) => {
+    if (!toolName || isRemoteTool || isNestingBlocked) {
+      return () => undefined;
+    }
+
+    let cancelled = false;
+
+    const resolve = async (): Promise<void> => {
+      const canonicalId = getFullPath(toolName) ?? toolName;
+      const ep = await getEndpoint(canonicalId);
+      if (cancelled) {
+        return;
+      }
+      if (ep && !isSelfExecuteToolTarget(toolName, ep)) {
+        setResolvedEndpoint(ep);
+        setResolveError(null);
+      } else {
+        setResolvedEndpoint(null);
+        setResolveError(t("executeTool.post.widget.unknownTool", { toolName }));
+      }
+    };
+
+    void resolve();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [toolName, isRemoteTool, isNestingBlocked, t]);
+
+  const effectiveResolveError = isSelfTarget
+    ? t("executeTool.post.widget.unknownTool", { toolName })
+    : resolveError;
+
+  const method = resolvedEndpoint?.method;
+  // Older confirmed cards can store the target response directly. Accept
+  // that shape only if it matches the target's schema. Request form values
+  // are available even when history has no response at all.
+  const wrappedResult = fieldValue?.result;
+  const legacyResult =
+    disabled &&
+    fieldValue &&
+    (wrappedResult === null || wrappedResult === undefined) &&
+    resolvedEndpoint?.responseSchema.safeParse(fieldValue).success
+      ? fieldValue
+      : undefined;
+  const resultData = wrappedResult ?? legacyResult;
+  const remoteDisplayData =
+    resultData ?? (disabled ? (fieldValue ?? inputData) : undefined);
+  const mergedResult =
+    inputData &&
+    resultData &&
+    typeof resultData === "object" &&
+    !Array.isArray(resultData) &&
+    !(resultData instanceof Date)
+      ? { ...inputData, ...resultData }
+      : resultData;
+
+  // Build endpointOptions to pre-fill the target endpoint's form
+  // with data from the parent `input` JSON field
+  const hasInput =
+    inputData !== undefined &&
+    inputData !== null &&
+    Object.keys(inputData).length > 0;
+
+  const handleSubmit =
+    form && onSubmit
+      ? (): void => {
+          void form.handleSubmit(onSubmit)();
+        }
+      : undefined;
+
+  const renderInteractiveEndpoint = (
+    ep: CreateApiEndpointAny,
+    epMethod: Methods,
+  ): JSX.Element | null => {
+    const commonProps = { logger, locale, user, platform, disabled };
+    switch (epMethod) {
+      case Methods.GET:
+        return (
+          <EndpointsPage
+            {...commonProps}
+            endpoint={{ GET: ep }}
+            endpointOptions={{
+              read: {
+                ...(hasInput ? { urlPathParams: inputData } : {}),
+                // Never auto-fetch inside execute-tool - user triggers fetch explicitly
+                queryOptions: { enabled: false },
+                // Disable auto-submit: prevents the debounced form-watch from calling
+                // query.refetch() (which ignores enabled:false) when form values change
+                formOptions: { autoSubmit: false },
+              },
+            }}
+          />
+        );
+      case Methods.DELETE:
+        return (
+          <EndpointsPage
+            {...commonProps}
+            endpoint={{ DELETE: ep }}
+            endpointOptions={
+              hasInput
+                ? {
+                    delete: {
+                      urlPathParams: inputData,
+                      autoPrefillData: inputData,
+                    },
+                  }
+                : undefined
+            }
+          />
+        );
+      case Methods.POST:
+        return (
+          <EndpointsPage
+            {...commonProps}
+            endpoint={{ POST: ep }}
+            endpointOptions={
+              hasInput ? { create: { autoPrefillData: inputData } } : undefined
+            }
+          />
+        );
+      case Methods.PATCH:
+        return (
+          <EndpointsPage
+            {...commonProps}
+            endpoint={{ PATCH: ep }}
+            endpointOptions={
+              hasInput ? { update: { autoPrefillData: inputData } } : undefined
+            }
+          />
+        );
+      case Methods.PUT:
+        return (
+          <EndpointsPage
+            {...commonProps}
+            endpoint={{ PUT: ep }}
+            endpointOptions={
+              hasInput ? { create: { autoPrefillData: inputData } } : undefined
+            }
+          />
+        );
+      default:
+        return null;
+    }
+  };
+
+  const renderResponseEndpoint = (
+    ep: CreateApiEndpointAny,
+    epMethod: Exclude<Methods, Methods.GET>,
+  ): JSX.Element => {
+    const mergedPrefill =
+      mergedResult !== null &&
+      mergedResult !== undefined &&
+      typeof mergedResult === "object" &&
+      !Array.isArray(mergedResult) &&
+      !(mergedResult instanceof Date)
+        ? mergedResult
+        : undefined;
+    const commonProps = { logger, locale, user, platform, disabled: true };
+    switch (epMethod) {
+      case Methods.DELETE:
+        return (
+          <EndpointsPage
+            {...commonProps}
+            endpoint={{ DELETE: ep }}
+            endpointOptions={{
+              delete: {
+                urlPathParams: mergedPrefill,
+                autoPrefillData: mergedPrefill,
+              },
+            }}
+          />
+        );
+      case Methods.PATCH:
+        return (
+          <EndpointsPage
+            {...commonProps}
+            endpoint={{ PATCH: ep }}
+            endpointOptions={{ update: { autoPrefillData: mergedPrefill } }}
+          />
+        );
+      case Methods.PUT:
+        return (
+          <EndpointsPage
+            {...commonProps}
+            endpoint={{ PUT: ep }}
+            endpointOptions={{ create: { autoPrefillData: mergedPrefill } }}
+          />
+        );
+      default:
+        return (
+          <EndpointsPage
+            {...commonProps}
+            endpoint={{ POST: ep }}
+            endpointOptions={{ create: { autoPrefillData: mergedPrefill } }}
+          />
+        );
+    }
+  };
+
+  return (
+    <Div
+      className={disabled ? "flex flex-col gap-0" : "flex flex-col gap-4 p-4"}
+    >
+      {form && !disabled && !responseOnly && (
+        <ExecuteToolPicker onSubmit={handleSubmit} />
+      )}
+
+      {!disabled && !toolName && (
+        <P className="text-sm text-muted-foreground">
+          {t("executeTool.post.widget.enterToolName")}
+        </P>
+      )}
+
+      {!disabled && effectiveResolveError && (
+        <P className="text-sm text-destructive">{effectiveResolveError}</P>
+      )}
+
+      {!disabled &&
+        !responseOnly &&
+        toolName &&
+        !isRemoteTool &&
+        !isNestingBlocked &&
+        !resolvedEndpoint &&
+        !effectiveResolveError && (
+          <P className="text-sm text-muted-foreground">
+            {t("executeTool.post.widget.resolving")}
+          </P>
+        )}
+
+      {remoteInfo.instanceId !== undefined && !disabled && !resultData && (
+        <RemoteToolPanel
+          instanceId={remoteInfo.instanceId}
+          toolName={toolName}
+        />
+      )}
+
+      {/* Local tool: render via EndpointsPage */}
+      {!isRemoteTool &&
+        !isNestingBlocked &&
+        resolvedEndpoint &&
+        method &&
+        (!disabled || method !== Methods.GET) &&
+        !resultData && (
+          <ExecuteToolDepthContext.Provider value={nestingDepth + 1}>
+            {renderInteractiveEndpoint(resolvedEndpoint, method)}
+          </ExecuteToolDepthContext.Provider>
+        )}
+
+      {/* Response mode: render the target endpoint with merged input+result data (read-only) */}
+      {!isRemoteTool &&
+        !isNestingBlocked &&
+        resolvedEndpoint &&
+        method &&
+        Boolean(resultData) &&
+        (method === Methods.GET ? (
+          <ExecuteToolDepthContext.Provider value={nestingDepth + 1}>
+            <StoredToolRead
+              endpoint={resolvedEndpoint}
+              locale={locale}
+              user={user}
+              logger={logger}
+              data={mergedResult}
+              result={resultData}
+              platform={platform}
+            />
+          </ExecuteToolDepthContext.Provider>
+        ) : responseOnly ? (
+          <ExecuteToolDepthContext.Provider value={nestingDepth + 1}>
+            <EndpointRenderer
+              endpoint={resolvedEndpoint}
+              locale={locale}
+              user={user}
+              logger={logger}
+              data={resultData}
+              response={{ success: true, data: resultData }}
+              responseOnly={true}
+              platform={platform}
+            />
+          </ExecuteToolDepthContext.Provider>
+        ) : (
+          <ExecuteToolDepthContext.Provider value={nestingDepth + 1}>
+            {renderResponseEndpoint(resolvedEndpoint, method)}
+          </ExecuteToolDepthContext.Provider>
+        ))}
+
+      {/* Blocked nested/self-referential execute-tool response: render raw stored result without recursing */}
+      {!isRemoteTool &&
+        isNestingBlocked &&
+        fieldValue?.result !== undefined && (
+          <Div className="rounded-md bg-muted/50 p-3 text-xs font-mono overflow-x-auto">
+            <Pre>{JSON.stringify(fieldValue.result, null, 2)}</Pre>
+          </Div>
+        )}
+
+      {/* Remote tool response: render raw result data */}
+      {isRemoteTool && Boolean(remoteDisplayData) && (
+        <Div className="rounded-md bg-muted/50 p-3 text-xs font-mono overflow-x-auto">
+          <Pre>{JSON.stringify(remoteDisplayData, null, 2)}</Pre>
+        </Div>
+      )}
+
+      {/* Confirmation mode: render Confirm / Cancel buttons when onSubmit/onCancel are provided */}
+      {(onSubmit ?? onCancel) && (
+        <Div className="flex gap-2 pt-2">
+          {onSubmit && form && (
+            <Button
+              type="button"
+              variant="ghost"
+              data-testid="endpoint-submit"
+              onClick={(): void => {
+                void form.handleSubmit(onSubmit)();
+              }}
+            >
+              {t("executeTool.post.actions.confirm")}
+            </Button>
+          )}
+          {onCancel && (
+            <Button type="button" variant="ghost" onClick={onCancel}>
+              {t("executeTool.post.actions.cancel")}
+            </Button>
+          )}
+        </Div>
+      )}
+    </Div>
+  );
+}
+
+// The picker owns its query form only while the user can choose a tool.
+// Compact history can mount many disabled tool widgets at once.
+function ExecuteToolPicker({
+  onSubmit,
+}: {
+  onSubmit: (() => void) | undefined;
+}): JSX.Element {
+  const form = useWidgetForm<typeof definition.POST>();
+  const locale = useWidgetLocale();
+  const logger = useWidgetLogger();
+  const user = useWidgetUser();
+  const t = useWidgetTranslation<typeof definition.POST>();
+  const { t: tWidget } = executeToolScopedTranslation.scopedT(locale);
+
+  // Every tool the caller may run, not only the ones the AI may be given.
+  const tools = useToolList("all", user, logger);
+
+  const toolOptions = useMemo((): AutocompleteOption[] => {
+    return tools
+      .filter(
+        (tool) =>
+          !isSelfExecuteToolTarget(tool.name, {
+            aliases: tool.aliases,
+          }),
+      )
+      .map((tool) => {
+        const alias = tool.aliases?.[0];
+        const label = alias ?? tool.name;
+        return {
+          value: tool.name,
+          label: tWidget("widget.value", { value: label }),
+          description: tool.description
+            ? tWidget("widget.value", { value: tool.description })
+            : undefined,
+          category: tool.category
+            ? tWidget("widget.value", { value: tool.category })
+            : undefined,
+        };
+      });
+  }, [tools, tWidget]);
+
+  return (
+    <Form form={form} onSubmit={onSubmit}>
+      <FormField
+        control={form.control}
+        name="toolName"
+        render={({ field: formField }) => (
+          <FormItem>
+            <FormLabel>{t("executeTool.post.fields.toolName.label")}</FormLabel>
+            <AutocompleteField
+              value={formField.value}
+              onChange={(val) => {
+                formField.onChange(val);
+              }}
+              onBlur={formField.onBlur}
+              options={toolOptions}
+              placeholder={t("executeTool.post.fields.toolName.placeholder")}
+              searchPlaceholder={t(
+                "executeTool.post.fields.toolName.description",
+              )}
+              allowCustom={true}
+            />
+            <FormMessage t={t} />
+          </FormItem>
+        )}
+      />
+    </Form>
+  );
+}
+
+// A local tool or a stored remote result does not need a connection form.
+function RemoteToolPanel({
+  instanceId,
+  toolName,
+}: {
+  instanceId: string;
+  toolName: string;
+}): JSX.Element | null {
+  const form = useWidgetForm<typeof definition.POST>();
+  const user = useWidgetUser();
+  const locale = useWidgetLocale();
+  const logger = useWidgetLogger();
+  const t = useWidgetTranslation<typeof definition.POST>();
+  const disabled = useWidgetDisabled();
+  const onSubmit = useWidgetOnSubmit();
+  const { theme } = useThemeToggle();
+  const inputData = form.watch("input");
+  const handleSubmit =
+    form && onSubmit
+      ? (): void => {
+          void form.handleSubmit(onSubmit)();
+        }
+      : undefined;
+
+  // Fetch remote connections for VibeFrameHost rendering
+  const connectionsState = useEndpoint(
+    remoteConnectionListDefinition,
+    {
+      read: {
+        queryOptions: {
+          refetchOnWindowFocus: false,
+          staleTime: 5 * 60 * 1000,
+          enabled: true,
+        },
+      },
+    },
+    logger,
+    user,
+  );
+  const remoteConnection = useMemo(() => {
+    const resp = connectionsState?.read?.response;
+    if (!resp || !resp.success) {
+      return null;
+    }
+    return (
+      resp.data.connections.find(
+        (c) => c.instanceId === instanceId && c.isActive,
+      ) ?? null
+    );
+  }, [instanceId, connectionsState?.read?.response]);
+
+  if (remoteConnection) {
+    return (
+      <VibeFrameHost
+        serverUrl={remoteConnection.remoteUrl}
+        endpoint={toolName}
+        locale={locale}
+        theme={theme}
+        data={
+          inputData
+            ? Object.fromEntries(
+                Object.entries(inputData).map(([k, v]) => [
+                  k,
+                  typeof v === "string"
+                    ? v
+                    : typeof v === "number" ||
+                        typeof v === "boolean" ||
+                        v === null ||
+                        v === undefined
+                      ? String(v)
+                      : v instanceof Date
+                        ? v.toISOString()
+                        : JSON.stringify(v),
+                ]),
+              )
+            : undefined
+        }
+        className="w-full min-h-[200px]"
+        onSuccess={(data) => {
+          // When the remote frame signals success, submit the parent form
+          if (form) {
+            form.setValue("input", data);
+            if (onSubmit) {
+              void form.handleSubmit(onSubmit)();
+            }
+          }
+        }}
+      />
+    );
+  }
+  if (disabled) {
+    return null;
+  }
+
+  return (
+    <Div className="flex flex-col gap-3">
+      <P className="text-sm text-muted-foreground">
+        {t("executeTool.post.widget.unknownTool", {
+          toolName: `${instanceId}__${toolName}`,
+        })}
+      </P>
+      {/* Show the JSON input field so the user can still submit via execute-tool */}
+      {form && (
+        <Form form={form} onSubmit={handleSubmit}>
+          <FormField
+            control={form.control}
+            name="input"
+            render={({ field: formField }) => (
+              <FormItem>
+                <FormLabel>
+                  {t("executeTool.post.fields.input.label")}
+                </FormLabel>
+                <Pre className="rounded-md bg-muted/50 p-3 text-xs font-mono overflow-x-auto min-h-[80px] whitespace-pre-wrap">
+                  {typeof formField.value === "object"
+                    ? JSON.stringify(formField.value, null, 2)
+                    : String(formField.value ?? "{}")}
+                </Pre>
+              </FormItem>
+            )}
+          />
+        </Form>
+      )}
+    </Div>
+  );
+}

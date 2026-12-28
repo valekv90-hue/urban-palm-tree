@@ -1,0 +1,122 @@
+# First data request after selecting a healthy origin. An HTTP status is a
+# successful round trip to Caddy, so lb_retries alone cannot replay it.
+# A read whose fields travel in a small form body counts as a read: ingress.caddy
+# kept the body for a second attempt.
+@non_replayable {
+	not method GET HEAD
+	not vars edge_body_read 1
+}
+vars @non_replayable edge_last_lane 1
+# A write leaves for one origin only, so ask that origin first whether it will
+# dispatch it, and ask the other one when it will not (dispatch-check.caddy).
+route @non_replayable {
+	# No answer at all: fresh-admission.caddy selects again.
+	vars edge_selection_pending 1
+	import /data/ha-routing/dispatch-check.caddy {args[0]}
+	vars edge_selection_pending 0
+	@dispatch_open vars edge_dispatch_state open
+	request_header @dispatch_open X-HA-Dispatch-Checked 1
+	@dispatch_refused vars edge_dispatch_state refused
+	route @dispatch_refused {
+		vars edge_dispatch_refused_by {args[0]}
+		log_append edge_dispatch_refused_by {http.vars.edge_dispatch_refused_by}
+		vars edge_dispatch_first_readiness {http.vars.edge_dispatch_readiness}
+		vars edge_dispatch_first_detail {http.vars.edge_dispatch_detail}
+		log_append edge_dispatch_readiness {http.vars.edge_dispatch_first_readiness}
+		log_append edge_dispatch_readiness_detail {http.vars.edge_dispatch_first_detail}
+		vars edge_dispatch_pending 1
+		import /data/ha-routing/dispatch-check.caddy {args[1]}
+		vars edge_dispatch_pending 0
+		@other_open vars edge_dispatch_state open
+		request_header @other_open X-HA-Dispatch-Checked 1
+		# Only send the original body to a lane that can still take it.
+		@other_takes not vars edge_dispatch_state refused
+		reverse_proxy @other_takes {args[1]} {
+			header_up X-Vibe-Edge-Last-Lane 1
+			stream_close_delay 10m
+		}
+		# Both bodyless checks refused. Return the first receipt directly;
+		# forwarding the upload now risks losing it during a stall or drain.
+		header X-HA-Request-Outcome pre-dispatch
+		header X-HA-Readiness {http.vars.edge_dispatch_first_readiness}
+		header X-HA-Readiness-Detail {http.vars.edge_dispatch_first_detail}
+		import /data/ha-routing/unavailable.caddy
+	}
+}
+reverse_proxy {args[0]} {
+	header_up X-HA-First 1
+	# A write is final once dispatched. A read can also be final when the
+	# other lane already refused admission (select.caddy, probe-admission.caddy).
+	header_up X-Vibe-Edge-Last-Lane {http.vars.edge_last_lane}
+	stream_close_delay 10m
+	@failed status 500 502 503 504
+	handle_response @failed {
+		route {
+			vars edge_first_failure_status {rp.status_code}
+			# Try the other lane for a read. If it refuses before dispatch,
+			# honor an explicit capacity cooldown on the first lane.
+			@capacity {
+				expression `{rp.status_code} == 503`
+				vars {rp.header.X-Ha-Readiness} v1-anonymous-render-capacity
+				vars_regexp {rp.header.Retry-After} ^[1-9][0-9]*$
+			}
+			vars @capacity edge_capacity_retry_after {rp.header.Retry-After}
+			vars @capacity edge_capacity_detail {rp.header.X-Ha-Readiness-Detail}
+			@kept_body vars edge_body_read 1
+			@replayable {
+				not {
+					not method GET HEAD
+					not vars edge_body_read 1
+				}
+			}
+			vars @replayable edge_replayed true
+			header @replayable X-HA-Retry-Status {rp.status_code}
+			# The first attempt consumed the body: put the kept one back.
+			request_body @kept_body {
+				set {http.vars.edge_read_body}
+			}
+			reverse_proxy @replayable {args[1]} {
+				header_up -X-HA-First
+				# Nothing is tried after the replay (a closed lane below never
+				# ran it): the app must not answer a fail-fast 503 here.
+				header_up X-Vibe-Edge-Last-Lane 1
+				stream_close_delay 10m
+				# The other origin refused before dispatch: it is drained (a
+				# rolling deploy) or not admitting. It never ran the request, so
+				# a 503 from it says nothing about the request itself. The first
+				# origin is the only one left: try it once more instead of
+				# answering the drained node's 503 (incident 2026-12-09).
+				@closed {
+					status 503
+					header X-HA-Request-Outcome pre-dispatch
+				}
+				handle_response @closed {
+					route {
+						vars edge_replay_closed {args[1]}
+						@capacity_cooldown vars_regexp edge_capacity_retry_after ^[1-9][0-9]*$
+						# The first origin ran the request and owns the refusal.
+						# Preserve its capacity receipt even when the replay's
+						# generic unavailable response supplies the body.
+						header @capacity_cooldown {
+							>Retry-After {http.vars.edge_capacity_retry_after}
+							>X-HA-Readiness v1-anonymous-render-capacity
+							>X-HA-Readiness-Detail {http.vars.edge_capacity_detail}
+							-X-HA-Request-Outcome
+						}
+						copy_response @capacity_cooldown
+						request_body @kept_body {
+							set {http.vars.edge_read_body}
+						}
+						reverse_proxy {args[0]} {
+							header_up -X-HA-First
+							# The other lane is closed: this attempt is the last.
+							header_up X-Vibe-Edge-Last-Lane 1
+							stream_close_delay 10m
+						}
+					}
+				}
+			}
+			copy_response
+		}
+	}
+}

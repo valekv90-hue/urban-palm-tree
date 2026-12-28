@@ -1,0 +1,9 @@
+[Unit]
+Description=Publish changes to the @@HA_DOMAIN@@ authoritative zone
+After=docker.service
+
+[Path]
+PathChanged=@@EDGE_ZONE_DIR@@/@@HA_DOMAIN@@.zone
+
+[Install]
+WantedBy=multi-user.target

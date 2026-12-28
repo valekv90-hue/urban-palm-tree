@@ -1,0 +1,125 @@
+import type { translations as enTranslations } from "../en";
+
+export const translations: typeof enTranslations = {
+  dashboard: {
+    title: "Panoramica contabilità",
+    titleShort: "Panoramica",
+    description:
+      "Consulta crediti, debiti, liquidità, utile e periodo contabile in corso.",
+    companyId: {
+      label: "Azienda",
+      description: "Azienda di cui caricare la panoramica contabile",
+      placeholder: "Seleziona un'azienda",
+    },
+    response: {
+      currentPeriod: "Periodo attuale",
+      accountCount: "Conti",
+      draftEntryCount: "Bozze",
+      postedThisMonthCount: "Registrate questo mese",
+      hasSetup: "Configurazione iniziale",
+      currency: "Valuta",
+    },
+    success: {
+      title: "Panoramica caricata",
+      description: "Panoramica contabile recuperata",
+    },
+    errors: {
+      unauthorized: {
+        title: "Autenticazione richiesta",
+        description: "Login richiesto",
+      },
+      validation: {
+        title: "Errore di convalida",
+        description: "Controlla i tuoi input",
+      },
+      forbidden: {
+        title: "Accesso negato",
+        description: "Nessun accesso a questa azienda",
+      },
+      server: {
+        title: "Errore del server",
+        description: "Non poteva caricare la dashboard",
+      },
+      unknown: {
+        title: "Errore sconosciuto",
+        description: "Si è verificato un errore imprevisto",
+      },
+      conflict: { title: "Conflitto", description: "Conflittuale dei dati" },
+      network: {
+        title: "Errore di rete",
+        description: "Non è possibile raggiungere il server",
+      },
+      notFound: { title: "Non trovato", description: "Società non trovata" },
+      unsavedChanges: {
+        title: "Modifiche non salvate",
+        description: "Hai modifiche non salvate",
+      },
+    },
+    widget: {
+      noPeriodHint:
+        "Apra un periodo contabile prima di registrare le scritture.",
+      zeroMetricsHint:
+        "I valori si aggiornano quando emette fatture, approva fatture di acquisto e registra operazioni contabili.",
+      financialOverview: "Quadro finanziario",
+      openReceivables: "Crediti verso clienti",
+      approvedPayables: "Fatture fornitori approvate da pagare",
+      cashBalance: "Cassa e banche",
+      monthToDateProfit: "Utile del mese",
+      needsAttention: "Da verificare",
+      currentPeriod: "Periodo attuale",
+      noPeriod: "Nessun periodo aperto",
+      createPeriod: "Crea periodo",
+      totalAccounts: "Conti",
+      viewAccounts: "Apri",
+      draftEntries: "Bozze",
+      viewDrafts: "Apri",
+      postedThisMonth: "Registrate questo mese",
+      configured: "Configurato",
+      notSetUp: "Configura la contabilità",
+      runSetup: "Inizia la configurazione",
+      setupHint:
+        "Prepara i conti e le impostazioni fiscali dell’attività prima di registrare le operazioni.",
+      setupAskAdmin:
+        "Chiedi a un amministratore dell’azienda di configurare la contabilità.",
+      setupStatus: "Configurazione iniziale",
+      loading: "Caricamento panoramica…",
+      noData: "Nessun dato contabile disponibile.",
+      navTitle: "Contabilità",
+      chartOfAccounts: "Piano dei conti",
+      journalEntries: "Scritture contabili",
+      periods: "Periodi",
+      balanceSheet: "Stato patrimoniale",
+      profitLoss: "Conto economico",
+      trialBalance: "Bilancio di verifica",
+      taxReport: "Riepilogo imposte",
+      companies: "Aziende",
+      invoices: "Fatture clienti",
+      bills: "Fatture fornitori",
+      newInvoice: "Nuova fattura",
+      newEntry: "Nuova registrazione",
+      statutoryStatements: "Bilancio (bozza)",
+      vatReturn: "Bozza IVA",
+      bank: "Riconciliazione bancaria",
+      exchangeRates: "Tassi di cambio",
+      journalExport: "Esporta libro giornale",
+      postingReview: "Controllo scritture",
+      receivablesAging: "Scadenziario clienti",
+      payablesAging: "Scadenziario fornitori",
+      supplierEvidence: "Documenti fornitori",
+      dailyTasks: "Operatività e controllo",
+      reportsGroup: "Report finanziari",
+      setupGroup: "Configurazione ed export",
+      reviewPeriods: "Verifica e chiudi",
+      cashAsOf: "Saldi contabili registrati fino a oggi",
+      cashLastPosted: "Ultima registrazione cassa/banca del {{timestamp}}",
+      cashCalculatedAt:
+        "Calcolato il {{timestamp}} (nessuna registrazione cassa/banca ancora presente)",
+      openCompanies: "Gestisci aziende",
+      selectCompanyHint:
+        "Seleziona un'azienda sopra per consultare saldi, periodo aperto e report.",
+      selectCompany: "Seleziona un’azienda per visualizzarne i dati contabili.",
+    },
+  },
+  category: "Contabilità",
+  tag: "cruscotto",
+};

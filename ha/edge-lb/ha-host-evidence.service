@@ -1,0 +1,15 @@
+[Unit]
+Description=Record application and edge failures and monitor running containers
+OnFailure=ha-evidence-failure@%n.service
+After=docker.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+UMask=0077
+Nice=10
+CPUWeight=1
+IOWeight=1
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7
+ExecStart=/usr/bin/python3 -I @@HA_LIB_DIR@@/host-evidence.py

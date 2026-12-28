@@ -1,0 +1,490 @@
+diff --git a/dist/node/chunks/node.js b/dist/node/chunks/node.js
+--- a/dist/node/chunks/node.js
++++ b/dist/node/chunks/node.js
+@@ -1,7 +1,7 @@
+ import { Module, builtinModules, createRequire } from "node:module";
+ import { parseAst, parseAstAsync } from "rolldown/parseAst";
+ import { esmExternalRequirePlugin, esmExternalRequirePlugin as esmExternalRequirePlugin$1 } from "rolldown/plugins";
+-import { TsconfigCache, Visitor, minify, minifySync, parse, parseSync, parseSync as parseSync$1, transformSync } from "rolldown/utils";
++import { TsconfigCache, Visitor, minify, minifySync, parse, parseSync, parseSync as parseSync$1, transform as transformOxcAsync, transformSync } from "rolldown/utils";
+ import crypto, { randomBytes } from "node:crypto";
+ import * as fs$1 from "node:fs";
+ import fs, { closeSync, existsSync, openSync, readFileSync, readSync, statSync } from "node:fs";
+@@ -2570,7 +2570,7 @@
+ * Combines multiple sourcemaps into a single sourcemap.
+ * Note that the length of sourcemapList must be 2.
+ */
+-function combineSourcemaps(filename, sourcemapList) {
++function combineSourcemaps(filename, sourcemapList, decodedMappings = false) {
+ 	if (sourcemapList.every((m) => m.sources.length === 0)) return { ...nullSourceMap };
+ 	sourcemapList = sourcemapList.map((sourcemap) => {
+ 		const newSourcemaps = { ...sourcemap };
+@@ -2581,11 +2581,12 @@
+ 	const escapedFilename = escapeToLinuxLikePath(filename);
+ 	let map;
+ 	let mapIndex = 1;
+-	if (sourcemapList.slice(0, -1).find((m) => m.sources.length !== 1) === void 0) map = remapping(sourcemapList, () => null);
++	const options = { decodedMappings };
++	if (sourcemapList.slice(0, -1).find((m) => m.sources.length !== 1) === void 0) map = remapping(sourcemapList, () => null, options);
+ 	else map = remapping(sourcemapList[0], function loader(sourcefile) {
+ 		if (sourcefile === escapedFilename && sourcemapList[mapIndex]) return sourcemapList[mapIndex++];
+ 		else return null;
+-	});
++	}, options);
+ 	if (!map.file) delete map.file;
+ 	map.sources = map.sources.map((source) => source ? unescapeToLinuxLikePath(source) : source);
+ 	map.file = filename;
+@@ -7598,12 +7599,17 @@
+ 		else if (ext === "cts" || ext === "mts") lang = "ts";
+ 		else lang = ext;
+ 	}
+-	const result = transformSync(filename, code, {
++	const transformOptions = {
+ 		sourcemap: true,
+ 		...options,
+ 		inputMap: inMap,
+ 		lang
+-	}, options?.tsconfig === void 0 || options.tsconfig === config?.tsconfig ? getTSConfigResolutionCache(config) : void 0);
++	};
++	const tsconfigCache = options?.tsconfig === void 0 || options.tsconfig === config?.tsconfig ? getTSConfigResolutionCache(config) : void 0;
++	// Cold dev requests can transform many modules at once. Keep the native work off the event loop.
++	const result = config?.command === "serve"
++		? await transformOxcAsync(filename, code, transformOptions, tsconfigCache)
++		: transformSync(filename, code, transformOptions, tsconfigCache);
+ 	if (watcher && config && result.tsconfigFilePaths && result.tsconfigFilePaths.length > 0) for (const tsconfigFile of result.tsconfigFilePaths) ensureWatchedFile(watcher, normalizePath(tsconfigFile), config.root);
+ 	if (result.errors.length > 0) {
+ 		let summary = `Transform failed with ${result.errors.length} error${result.errors.length < 2 ? "" : "s"}:\n`;
+@@ -8918,7 +8924,8 @@
+ 			this.sourcemapChain.length = 0;
+ 			return combinedMap;
+ 		}
+-		for (let m of this.sourcemapChain) {
++		for (let index = 0; index < this.sourcemapChain.length; index++) {
++			let m = this.sourcemapChain[index];
+ 			if (typeof m === "string") m = JSON.parse(m);
+ 			if (!("version" in m)) {
+ 				if (m.mappings === "") {
+@@ -8936,7 +8943,11 @@
+ 					sourcesContent: [this.originalCode]
+ 				};
+ 				else combinedMap = sm;
+-			} else combinedMap = combineSourcemaps(cleanUrl(this.filename), [m, combinedMap]);
++			} else {
++				// Keep intermediate maps decoded for the next composition. Plugins
++				// and the transform result still receive a regular encoded map.
++				combinedMap = combineSourcemaps(cleanUrl(this.filename), [m, combinedMap], index + 1 < this.sourcemapChain.length);
++			}
+ 		}
+ 		if (combinedMap !== this.combinedMap) {
+ 			this.combinedMap = combinedMap;
+@@ -12002,12 +12013,17 @@
+ 			});
+ 			paths = paths.filter((path) => {
+ 				if (path.startsWith(BANG)) {
+-					this._ignoredPaths.add(path.slice(1));
++					const ignoredPath = path.slice(1);
++					if (!this._ignoredPaths.has(ignoredPath)) {
++						this._ignoredPaths.add(ignoredPath);
++						this._userIgnored = void 0;
++					}
+ 					return false;
+ 				}
+-				this._ignoredPaths.delete(path);
+-				this._ignoredPaths.delete(path + SLASH_GLOBSTAR);
+-				this._userIgnored = void 0;
++				// Reuse the compiled ignore patterns when a watch is simply added.
++				const removedPath = this._ignoredPaths.delete(path);
++				const removedDescendants = this._ignoredPaths.delete(path + SLASH_GLOBSTAR);
++				if (removedPath || removedDescendants) this._userIgnored = void 0;
+ 				return true;
+ 			});
+ 			if (this.options.useFsEvents && this._fsEventsHandler) {
+@@ -17639,14 +17655,20 @@
+ 		}
+ 	}
+ }
+-function extractSourcemapFromFile(code, filePath, logger) {
+-	const map = (import_convert_source_map.fromSource(code) || import_convert_source_map.fromMapFileSource(code, createConvertSourceMapReadMap(filePath, logger)))?.toObject();
+-	if (map) return {
+-		code: code.replace(import_convert_source_map.default.mapFileCommentRegex, blankReplacer),
+-		map
+-	};
+-}
+-function createConvertSourceMapReadMap(originalFileName, logger) {
++function extractSourcemapFromFile(code, filePath, logger, readMap = fs.readFileSync) {
++	// Most sources have no map, so skip both whole-file comment scans.
++	if (!code.includes("sourceMappingURL=")) return;
++	const converter = import_convert_source_map.fromSource(code) || import_convert_source_map.fromMapFileSource(code, createConvertSourceMapReadMap(filePath, logger, readMap));
++	if (converter?.then) return converter.then(finishExtraction);
++	return finishExtraction(converter);
++	function finishExtraction(result) {
++		if (result) return {
++			code: code.replace(import_convert_source_map.default.mapFileCommentRegex, blankReplacer),
++			map: result.toObject()
++		};
++	}
++}
++function createConvertSourceMapReadMap(originalFileName, logger, readMap) {
+ 	const packageRoot = getNodeModulesPackageRoot(originalFileName);
+ 	return (filename) => {
+ 		const resolvedPath = path.resolve(path.dirname(originalFileName), filename);
+@@ -17654,7 +17676,7 @@
+ 			logger.warnOnce(import_picocolors.default.yellow(`Sourcemap in "${originalFileName}" references a map file outside its package: "${filename}"`));
+ 			return "{}";
+ 		}
+-		return fs.readFileSync(resolvedPath, "utf-8");
++		return readMap(resolvedPath, "utf-8");
+ 	};
+ }
+ //#endregion
+@@ -20118,7 +20140,9 @@
+ 			if (code != null && environment.pluginContainer.watcher) ensureWatchedFile(environment.pluginContainer.watcher, file, config.root);
+ 		}
+ 		if (code) try {
+-			const extracted = extractSourcemapFromFile(code, file, logger);
++			// External map files otherwise add a synchronous disk read per dependency.
++			const pendingMap = extractSourcemapFromFile(code, file, logger, fsp.readFile);
++			const extracted = pendingMap?.then ? await pendingMap : pendingMap;
+ 			if (extracted) {
+ 				code = extracted.code;
+ 				map = extracted.map;
+@@ -20314,6 +20338,10 @@
+ 	const { root, publicDir } = server.config;
+ 	const publicDirInRoot = publicDir.startsWith(withTrailingSlash(root));
+ 	const publicPath = `${publicDir.slice(root.length)}/`;
++	// Inline source maps and response writes can fill a turn during module bursts.
++	const sendBudgetMs = 24;
++	let sendWorkMs = 0;
++	let resetSendBudget;
+ 	return async function viteTransformMiddleware(req, res, next) {
+ 		const environment = server.environments.client;
+ 		if (req.method !== "GET" && req.method !== "HEAD" || knownIgnoreList.has(req.url) || isDocumentFetchDest(req)) return next();
+@@ -20377,12 +20405,26 @@
+ 					const depsOptimizer = environment.depsOptimizer;
+ 					const type = isDirectCSSRequest(url) ? "css" : "js";
+ 					const isDep = DEP_VERSION_RE.test(url) || depsOptimizer?.isOptimizedDepUrl(url);
+-					return send$1(req, res, result.code, type, {
+-						etag: result.etag,
+-						cacheControl: isDep ? "max-age=31536000,immutable" : "no-cache",
+-						headers: server.config.server.headers,
+-						map: result.map
++					while (sendWorkMs >= sendBudgetMs) await resetSendBudget;
++					if (res.destroyed) return;
++					resetSendBudget ??= new Promise((resolve) => {
++						setImmediate(() => {
++							sendWorkMs = 0;
++							resetSendBudget = void 0;
++							resolve();
++						});
+ 					});
++					const sendStartedAt = performance$1.now();
++					try {
++						return send$1(req, res, result.code, type, {
++							etag: result.etag,
++							cacheControl: isDep ? "max-age=31536000,immutable" : "no-cache",
++							headers: server.config.server.headers,
++							map: result.map
++						});
++					} finally {
++						sendWorkMs += performance$1.now() - sendStartedAt;
++					}
+ 				}
+ 			}
+ 		} catch (e) {
+@@ -26843,8 +26885,16 @@
+ *
+ * Credits \@csr632 via #837
+ */
++const cjsImportSyntaxCache = new Map();
+ function transformCjsImport(importExp, url, rawUrl, importIndex, importer, isNodeMode, config) {
+-	const node = parseAst(importExp).body[0];
++	// Identical imports appear across many modules. Reuse their syntax only;
++	// the rewrite and any warnings still depend on the requesting module.
++	let node = cjsImportSyntaxCache.get(importExp);
++	if (node === void 0) {
++		node = parseAst(importExp).body[0];
++		if (cjsImportSyntaxCache.size >= 1024) cjsImportSyntaxCache.delete(cjsImportSyntaxCache.keys().next().value);
++		cjsImportSyntaxCache.set(importExp, node);
++	}
+ 	if (config.command === "serve" && node.type === "ExportAllDeclaration" && !node.exported) config.logger.warn(import_picocolors.default.yellow(`\nUnable to interop \`${importExp}\` in ${importer}, this may lose module exports. Please export "${rawUrl}" as ESM or use named exports instead, e.g. \`export { A, B } from "${rawUrl}"\``));
+ 	else if (node.type === "ImportDeclaration" || node.type === "ExportNamedDeclaration") {
+ 		if (!node.specifiers.length) return { importLine: `import "${url}"` };
+@@ -29110,7 +29160,11 @@
+ 		root: config.root,
++		// Transformed package modules include URLs into this optimizer directory.
++		// Moving it must also invalidate immutable browser responses for those modules.
++		cacheDir: getDepsCacheDir(environment),
+ 		resolve: config.resolve,
+ 		assetsInclude: config.assetsInclude,
+-		plugins: config.plugins.map((p) => p.name),
++		// Shell detection can enable browser log forwarding without changing optimized dependencies.
++		plugins: config.plugins.map((p) => p.name).filter((name) => name !== "vite:forward-console"),
+ 		optimizeDeps: {
+ 			include: optimizeDeps.include ? unique(optimizeDeps.include).sort() : void 0,
+ 			exclude: optimizeDeps.exclude ? unique(optimizeDeps.exclude).sort() : void 0,
+@@ -29729,7 +29783,7 @@
+ 	async function resolve(environment, id, importer) {
+ 		let pluginContainer = pluginContainerMap.get(environment);
+ 		if (!pluginContainer) {
+-			pluginContainer = await createEnvironmentPluginContainer(environment, [alias$1({ entries: environment.config.resolve.alias }), ...oxcResolvePlugin({
++			pluginContainer = createEnvironmentPluginContainer(environment, [alias$1({ entries: environment.config.resolve.alias }), ...oxcResolvePlugin({
+ 				root: config.root,
+ 				isProduction: config.isProduction,
+ 				isBuild: config.command === "build",
+@@ -29739,9 +29793,15 @@
+ 				...options,
+ 				idOnly: true
+ 			}, environment.config, true)], void 0, false);
++			// Concurrent resolutions share native resolver initialization.
+ 			pluginContainerMap.set(environment, pluginContainer);
+-		}
+-		return await pluginContainer.resolveId(id, importer, { scan });
++			// Let the next resolution retry initialization if this one fails.
++			void pluginContainer.catch(() => {
++				pluginContainerMap.delete(environment);
++			});
++		}
++		const container = await pluginContainer;
++		return await container.resolveId(id, importer, { scan });
+ 	}
+ 	const aliasOnlyPluginContainerMap = /* @__PURE__ */ new Map();
+ 	async function resolveAlias(environment, id, importer) {
+@@ -33637,17 +33697,11 @@
+ }
+ function patternToIdFilter(pattern, cwd) {
+ 	if (pattern instanceof RegExp) return (id) => {
+-		const normalizedId = slash(id);
+-		const result = pattern.test(normalizedId);
++		const result = pattern.test(id);
+ 		pattern.lastIndex = 0;
+ 		return result;
+ 	};
+-	const glob = getMatcherString(pattern, cwd);
+-	const matcher = pm(glob, { dot: true });
+-	return (id) => {
+-		const normalizedId = slash(id);
+-		return matcher(normalizedId);
+-	};
++	return pm(getMatcherString(pattern, cwd), { dot: true });
+ }
+ function patternToCodeFilter(pattern) {
+ 	if (pattern instanceof RegExp) return (code) => {
+@@ -33659,10 +33713,15 @@
+ }
+ function createFilter(exclude, include) {
+ 	if (!exclude && !include) return;
++	// Single-pattern hooks can skip the array walk on every module load.
++	if (!exclude?.length && include?.length === 1) return include[0];
++	if (!include?.length && exclude?.length === 1) return (input) => !exclude[0](input);
++	const excluded = exclude ?? [];
++	const included = include ?? [];
+ 	return (input) => {
+-		if (exclude?.some((filter) => filter(input))) return false;
+-		if (include?.some((filter) => filter(input))) return true;
+-		return !(include && include.length > 0);
++		for (const filter of excluded) if (filter(input)) return false;
++		for (const filter of included) if (filter(input)) return true;
++		return included.length === 0;
+ 	};
+ }
+ function normalizeFilter(filter) {
+@@ -33678,7 +33737,9 @@
+ 	const { exclude, include } = normalizeFilter(filter);
+ 	const excludeFilter = exclude?.map((p) => patternToIdFilter(p, cwd));
+ 	const includeFilter = include?.map((p) => patternToIdFilter(p, cwd));
+-	return createFilter(excludeFilter, includeFilter);
++	const matches = createFilter(excludeFilter, includeFilter);
++	// Normalize once for every ID, including filters with several patterns.
++	return matches && ((id) => matches(id.includes("\\") ? slash(id) : id));
+ }
+ function createCodeFilter(filter) {
+ 	if (!filter) return;
+@@ -33709,8 +33770,9 @@
+ //#endregion
+ //#region src/node/plugins/wasm.ts
+ const wasmHelperId = "\0vite/wasm-helper.js";
+-const wasmInitRE = /(?<![?#].*)\.wasm\?init/;
+-const wasmDirectRE = /(?<![?#].*)\.wasm$/;
++// Match the path from a line boundary to avoid a lookbehind scan of every ID.
++const wasmInitRE = /(?:^|[\r\n\u2028\u2029])[^?#\r\n\u2028\u2029]*\.wasm\?init/;
++const wasmDirectRE = /(?:^|[\r\n\u2028\u2029])[^?#\r\n\u2028\u2029]*\.wasm$/;
+ const wasmInstanceSuffix = "?vite-wasm-instance";
+ const wasmInstanceRE = /[?&]vite-wasm-instance(?:&|$)/;
+ const wasmCompileOptions = {
+diff --git a/dist/node/module-runner.js b/dist/node/module-runner.js
+--- a/dist/node/module-runner.js
++++ b/dist/node/module-runner.js
+@@ -341,6 +341,20 @@
+ 	}
+ 	invalidateModule(node) {
+ 		node.evaluated = !1, node.meta = void 0, node.map = void 0, node.promise = void 0, node.exports = void 0, node.imports.clear();
++	}
++	// A Nitro reload publishes a new evaluation. In-flight imports can finish
++	// against the modules they already hold without writing into that evaluation.
++	retireModules(nodes) {
++		for (const node of nodes) {
++			if (this.idToModuleMap.get(node.id) !== node) continue;
++			this.idToModuleMap.delete(node.id);
++			const fileModules = this.fileToModulesMap.get(node.file);
++			fileModules?.delete(node);
++			if (!fileModules?.size) this.fileToModulesMap.delete(node.file);
++		}
++		for (const [url, node] of this.urlToIdModuleMap) {
++			if (nodes.has(node)) this.urlToIdModuleMap.delete(url);
++		}
+ 	}
+ 	/**
+ 	* Extracts the inlined source map from the module code and returns the decoded
+@@ -1124,6 +1138,7 @@
+ 	transport;
+ 	resetSourceMapSupport;
+ 	concurrentModuleNodePromises = /* @__PURE__ */ new Map();
++	evaluationRevision = 0;
+ 	isBuiltin;
+ 	builtinsPromise;
+ 	closed = !1;
+@@ -1176,6 +1191,13 @@
+ 		return !1;
+ 	}
+ 	async cachedRequest(url, mod, callstack = [], metadata) {
++		// The worker can retire a fetched route tree before its evaluation starts.
++		// Start it in the current graph so it can't mutate the new tree's routes.
++		if (this.options.explicitEvaluationInvalidation && !mod.promise &&
++			mod.file.endsWith("/routeTree.gen.ts") && this.evaluatedModules.getModuleById(mod.id) !== mod) {
++			const current = await this.cachedModule(mod.url);
++			return this.cachedRequest(url, current, callstack, metadata);
++		}
+ 		let meta = mod.meta, moduleId = meta.id, importee = callstack.at(-1);
+ 		if (importee && mod.importers.add(importee), mod.evaluated && mod.promise) return this.processImport(await mod.promise, meta, metadata);
+ 		if (mod.promise) return mod.exports && (callstack.includes(moduleId) || this.isCircularRequest(mod, callstack)) ? this.processImport(mod.exports, meta, metadata) : this.processImport(await mod.promise, meta, metadata);
+@@ -1183,12 +1205,31 @@
+ 		this.debug && (debugTimer = setTimeout(() => {
+ 			this.debug(`[module runner] module ${moduleId} takes over 2s to load.\n${`stack:\n${[...callstack, moduleId].reverse().map((p) => `  - ${p}`).join("\n")}`}`);
+ 		}, 2e3));
++		const promise = this.directRequest(url, mod, callstack);
++		mod.promise = promise;
++		mod.evaluated = !1;
+ 		try {
+-			let promise = this.directRequest(url, mod, callstack);
+-			return mod.promise = promise, mod.evaluated = !1, this.processImport(await promise, meta, metadata);
++			return this.processImport(await promise, meta, metadata);
++		} catch (error) {
++			// A cyclic SSR import can observe a partially initialized dependency, and
++			// a failed fetch from the host (runnerError) never ran the module. The next
++			// import must evaluate again instead of replaying that rejection.
++			if (mod.promise === promise && (error?.runnerError || error?.name === "ReferenceError" &&
++				/__vite_ssr_import_\d+__.*before initialization/.test(error.message))) {
++				mod.promise = void 0;
++				mod.exports = void 0;
++			}
++			throw error;
+ 		} finally {
+-			mod.evaluated = !0, debugTimer && clearTimeout(debugTimer);
+-		}
++			if (mod.promise === promise) mod.evaluated = !0;
++			if (debugTimer) clearTimeout(debugTimer);
++		}
++	}
++	invalidateEvaluations(nodes) {
++		this.evaluationRevision++;
++		this.concurrentModuleNodePromises.clear();
++		if (nodes) this.evaluatedModules.retireModules(nodes);
++		else this.evaluatedModules.clear();
+ 	}
+ 	async cachedModule(url, importer) {
+ 		let cached = this.concurrentModuleNodePromises.get(url);
+@@ -1196,7 +1237,9 @@
+ 		else {
+ 			let cachedModule = this.evaluatedModules.getModuleByUrl(url);
+ 			cached = this.getModuleInformation(url, importer, cachedModule).finally(() => {
+-				this.concurrentModuleNodePromises.delete(url);
++				if (this.concurrentModuleNodePromises.get(url) === cached) {
++					this.concurrentModuleNodePromises.delete(url);
++				}
+ 			}), this.concurrentModuleNodePromises.set(url, cached);
+ 		}
+ 		return cached;
+@@ -1214,6 +1257,13 @@
+ 	}
+ 	async getModuleInformation(url, importer, cachedModule) {
+ 		if (this.closed) throw Error("Vite module runner has been closed.");
++		// Nitro coordinates eviction across the worker's entrypoints. A host
++		// transform can become stale before its reload reaches the worker.
++		const explicitInvalidation = this.options.explicitEvaluationInvalidation;
++		const revision = this.evaluationRevision;
++		if (explicitInvalidation && cachedModule?.meta && "code" in cachedModule.meta) {
++			return cachedModule;
++		}
+ 		await this.ensureBuiltins(), this.debug?.("[module runner] fetching", url);
+ 		let isCached = !!(typeof cachedModule == "object" && cachedModule.meta), fetchedModule = url.startsWith("data:") || this.isBuiltin?.(url) ? {
+ 			externalize: url,
+@@ -1226,12 +1276,39 @@
+ 				startOffset: this.evaluator.startOffset
+ 			}
+ 		]);
++		// A hot update can clear the runner metadata after the cached fetch was sent.
++		// Ask for the module once without the cache hint before reporting a failure.
++		if ("cache" in fetchedModule && !cachedModule?.meta) {
++			fetchedModule = await this.transport.invoke("fetchModule", [
++				url,
++				importer,
++				{ cached: false, startOffset: this.evaluator.startOffset }
++			]);
++		}
++		if (revision !== this.evaluationRevision) {
++			// An old host reply can arrive after the worker retired its cache.
++			return this.getModuleInformation(url, importer, this.evaluatedModules.getModuleByUrl(url));
++		}
+ 		if ("cache" in fetchedModule) {
+ 			if (!cachedModule || !cachedModule.meta) throw Error(`Module "${url}" was mistakenly invalidated during fetch phase.`);
+ 			return cachedModule;
+ 		}
+ 		let moduleId = "externalize" in fetchedModule ? fetchedModule.externalize : fetchedModule.id, moduleUrl = "url" in fetchedModule ? fetchedModule.url : url, module = this.evaluatedModules.ensureModule(moduleId, moduleUrl);
+-		return "invalidate" in fetchedModule && fetchedModule.invalidate && this.evaluatedModules.invalidateModule(module), fetchedModule.url = moduleUrl, fetchedModule.id = moduleId, module.meta = fetchedModule, module;
++		// An unresolved alias can reach an already evaluated module. Use the
++		// worker's canonical module until its explicit eviction, too.
++		if (explicitInvalidation && module.meta && "code" in module.meta) {
++			return module;
++		}
++		// Two uncached URLs can resolve to one canonical transform concurrently.
++		// Keep that evaluation in flight. A later invalidation must still re-run it.
++		if ("invalidate" in fetchedModule && fetchedModule.invalidate && !(
++			!cachedModule && module.promise && !module.evaluated &&
++			module.meta && "code" in module.meta && fetchedModule.code === module.meta.code
++		)) this.evaluatedModules.invalidateModule(module);
++		fetchedModule.url = moduleUrl;
++		fetchedModule.id = moduleId;
++		module.meta = fetchedModule;
++		return module;
+ 	}
+ 	async directRequest(url, mod, _callstack) {
+ 		let fetchResult = mod.meta, moduleId = fetchResult.id, callstack = [..._callstack, moduleId], request = async (dep, metadata) => {
+diff --git a/dist/client/client.mjs b/dist/client/client.mjs
+--- a/dist/client/client.mjs
++++ b/dist/client/client.mjs
+@@ -1070,14 +1070,21 @@
+ 				return new Promise((resolve) => {
+ 					const newLinkTag = el.cloneNode();
+ 					newLinkTag.href = new URL(browserUrl, el.href).href;
+-					const removeOldEl = () => {
++					newLinkTag.addEventListener("load", () => {
+ 						el.remove();
++						outdatedLinkTags.delete(newLinkTag);
+ 						console.debug(`[vite] css hot updated: ${searchUrl}`);
+ 						resolve();
+-					};
+-					newLinkTag.addEventListener("load", removeOldEl);
+-					newLinkTag.addEventListener("error", removeOldEl);
++					}, { once: true });
++					newLinkTag.addEventListener("error", () => {
++						// Keep the working stylesheet and make it eligible for the next update.
++						newLinkTag.remove();
++						outdatedLinkTags.delete(el);
++						console.error(`[vite] css hot update failed: ${newLinkTag.href}`);
++						resolve();
++					}, { once: true });
+ 					outdatedLinkTags.add(el);
++					outdatedLinkTags.add(newLinkTag);
+ 					el.after(newLinkTag);
+ 				});
+ 			}));

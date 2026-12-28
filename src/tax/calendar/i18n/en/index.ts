@@ -1,0 +1,151 @@
+export const translations = {
+  title: "Tax deadlines",
+  titleShort: "Tax deadlines",
+  description:
+    "See what’s due, when it’s due, and where to prepare each return.",
+  companyId: {
+    label: "Company",
+    description: "Company to build the statutory tax calendar for",
+    placeholder: "Select company",
+  },
+  asOfDate: {
+    label: "As of",
+    description: "Reference date for deadline status calculations (UTC)",
+    placeholder: "YYYY-MM-DD",
+  },
+  horizonDays: {
+    label: "Look ahead",
+    description:
+      "Number of days ahead to forecast statutory obligations (30–400)",
+    placeholder: "120",
+  },
+  tags: {
+    tax: "Tax",
+    calendar: "Tax Calendar",
+    compliance: "Compliance",
+  },
+  response: {
+    company: "Company",
+    country: "Country Profile",
+    genericProfile: "General tax profile (estimated deadlines)",
+    taxRegime: "Tax Regime",
+    asOfDate: "As-of Date",
+    horizonDays: "Horizon (Days)",
+    windowFrom: "Window Start",
+    windowTo: "Window End",
+    disclaimer: "Statutory Disclaimer",
+    total: "Total Obligations",
+    overdueCount: "Overdue",
+    dueSoonCount: "Due soon",
+    upcomingCount: "Upcoming",
+    preparedCount: "Prepared",
+    filedCount: "Filed",
+    id: "Obligation ID",
+    kind: "Obligation",
+    periodLabel: "Period",
+    periodFrom: "Period Start",
+    periodTo: "Period End",
+    statutoryDate: "Statutory Date",
+    dueDate: "Due Date",
+    shiftedFromWeekend: "Weekend Shift",
+    daysUntilDue: "Days Until Due",
+    status: "Status",
+    filingId: "Filing ID",
+    submittedAt: "Submitted",
+    receiptReference: "Receipt Ref",
+    toolAlias: "Action Tool",
+    formCode: "Form",
+    ruleNote: "Statutory Rule",
+  },
+  disclaimer:
+    "Planning calendar based on standard statutory rules. Confirm entity-specific extensions, quarterly elections and public holidays with your accountant.",
+  kinds: {
+    VAT_RETURN: "VAT return",
+    VAT_CONTROL_STATEMENT: "VAT control statement",
+    EC_SALES_LIST: "EU sales list",
+    ANNUAL_INCOME_TAX: "Annual income tax return",
+    FINANCIAL_STATEMENTS: "Annual accounts",
+    QUARTERLY_TAX_ADVANCE: "Quarterly tax prepayment",
+  },
+  statuses: {
+    OVERDUE: "Overdue",
+    DUE_SOON: "Due soon",
+    PREPARED: "Prepared",
+    UPCOMING: "Upcoming",
+    FILED: "Filed",
+  },
+  widget: {
+    back: "Back",
+    selectCompany: "Select a company to view its statutory tax calendar.",
+    selectCompanyHint:
+      "Deadlines adapt to the company's country profile and active tax regime.",
+    windowRange: "{{from}} – {{to}}",
+    disclaimerTitle: "Planning Notice",
+    filterAll: "All ({{count}})",
+    filterAction: "Still to do ({{count}})",
+    filterFiled: "Filed ({{count}})",
+    colObligation: "What",
+    colPeriod: "For",
+    colDueDate: "Due",
+    colStatus: "Status",
+    colAction: "Action",
+    weekendShifted: "Moved from {{statutory}} because it falls on a weekend.",
+    daysOverdue: "{{days}} overdue",
+    dueToday: "Due today",
+    filedOn: "Filed {{date}}",
+    emptyFiltered:
+      "No tax obligations match the selected filter in this window.",
+    openDraft: "Prepare",
+    openFilings: "Open filings",
+    downloadCsv: "Download CSV",
+    copyCsv: "Copy CSV",
+    copiedCsv: "Copied",
+    copyFailed: "Copy failed",
+    horizonPreset: "{{days}} days",
+  },
+  errors: {
+    unauthorized: {
+      title: "Unauthorized",
+      description: "Sign in to view the tax obligation calendar.",
+    },
+    forbidden: {
+      title: "Access Denied",
+      description:
+        "You do not have permission to view this company's tax calendar.",
+    },
+    validation: {
+      title: "Invalid Parameters",
+      description:
+        "Provide a valid company, date, and horizon between 30 and 400 days.",
+    },
+    notFound: {
+      title: "Company Not Found",
+      description: "The requested company could not be found.",
+    },
+    conflict: {
+      title: "Conflict",
+      description: "The tax calendar request could not be completed.",
+    },
+    server: {
+      title: "Server Error",
+      description: "Failed to compute the tax obligation calendar.",
+    },
+    network: {
+      title: "Network Error",
+      description: "Could not reach the server to load the tax calendar.",
+    },
+    unknown: {
+      title: "Unexpected Error",
+      description:
+        "An unexpected error occurred while building the tax calendar.",
+    },
+    unsavedChanges: {
+      title: "Unsaved Changes",
+      description: "There are unsaved changes on this form.",
+    },
+  },
+  success: {
+    title: "Tax Calendar Loaded",
+    description: "Statutory tax obligations calculated successfully.",
+  },
+};

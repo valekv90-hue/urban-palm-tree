@@ -1,0 +1,166 @@
+/**
+ * Boolean Field Widget - Platform-agnostic React implementation
+ * Handles BOOLEAN field type with checkbox or switch variant
+ */
+
+"use client";
+
+import { Checkbox } from "next-vibe/ui/components/checkbox";
+import { Div } from "next-vibe/ui/components/div";
+import {
+  FormControl,
+  FormField,
+  FormItem,
+  FormLabel,
+  FormMessage,
+} from "next-vibe/ui/components/form/form";
+import { AlertCircle } from "next-vibe/ui/components/icons/AlertCircle";
+import { Info } from "next-vibe/ui/components/icons/Info";
+import { Span } from "next-vibe/ui/components/span";
+import { Switch } from "next-vibe/ui/components/switch";
+import type { JSX } from "react";
+
+import type { CreateApiEndpointAny } from "../../../../core/definition/endpoint-base";
+import { cn } from "../../../_shared/cn";
+import type { ReactFormFieldProps } from "../../../_shared/react-types";
+import type { BooleanWidgetSchema } from "../../../_shared/schema-constraints";
+import type { FieldUsageConfig } from "../../../_shared/types";
+import {
+  useWidgetDisabled,
+  useWidgetForm,
+  useWidgetLocale,
+  useWidgetTranslation,
+} from "../../../_shared/use-widget-context";
+import { scopedTranslation as unifiedInterfaceScopedTranslation } from "../../../hooks/i18n";
+import { getTheme } from "../_shared/constants";
+import { useFormFieldDescriptionStyle } from "../_shared/description-style";
+import { FieldInfoTooltip } from "../_shared/field-info-tooltip";
+import type { BooleanFieldWidgetConfig } from "./types";
+
+export function BooleanFieldWidget<
+  TEndpoint extends CreateApiEndpointAny,
+  TKey extends (TEndpoint extends CreateApiEndpointAny
+    ? TEndpoint["scopedTranslation"]["ScopedTranslationKey"]
+    : never),
+  TSchema extends BooleanWidgetSchema,
+  TUsage extends FieldUsageConfig,
+>({
+  field,
+  fieldName,
+}: ReactFormFieldProps<
+  TEndpoint,
+  TUsage,
+  BooleanFieldWidgetConfig<TKey, TSchema, TUsage>
+>): JSX.Element {
+  const t = useWidgetTranslation<TEndpoint>();
+  const locale = useWidgetLocale();
+  const form = useWidgetForm();
+  const isDisabled = useWidgetDisabled();
+
+  const { t: widgetT } = unifiedInterfaceScopedTranslation.scopedT(locale);
+
+  const theme = getTheme(field.theme);
+  const descriptionStyle = useFormFieldDescriptionStyle(theme.descriptionStyle);
+
+  if (!form || !fieldName) {
+    return <Div>{widgetT("widgets.formField.requiresContext")}</Div>;
+  }
+
+  const variant = field.variant || "checkbox";
+
+  const switchLabel = field.switchLabel ?? field.label;
+
+  return (
+    <FormField
+      control={form.control}
+      name={fieldName}
+      render={({ field: formField, fieldState }) => {
+        return (
+          <FormItem className={cn("space-y-2", field.className)}>
+            <Div className="flex flex-col gap-1">
+              {variant === "checkbox" ? (
+                <Div className="flex items-center space-x-3">
+                  <FormControl>
+                    <Checkbox
+                      ref={formField.ref}
+                      name={formField.name}
+                      checked={formField.value === true}
+                      onCheckedChange={(checked) => formField.onChange(checked)}
+                      disabled={isDisabled || field.disabled || field.readonly}
+                      className="data-[state=checked]:bg-primary data-[state=checked]:border-primary"
+                    />
+                  </FormControl>
+                  <FormLabel className="text-sm font-normal cursor-pointer leading-relaxed flex items-center gap-1.5">
+                    <Span>
+                      {field.checkboxLabel
+                        ? t(field.checkboxLabel)
+                        : field.label
+                          ? t(field.label)
+                          : null}
+                    </Span>
+                    {field.description && descriptionStyle === "inline" && (
+                      <Div className="flex items-center gap-1">
+                        <Info className="h-3.5 w-3.5 text-muted-foreground flex-shrink-0" />
+                        <Span className="text-xs text-muted-foreground opacity-75">
+                          {t(field.description)}
+                        </Span>
+                      </Div>
+                    )}
+                  </FormLabel>
+                  {field.description && descriptionStyle === "tooltip" && (
+                    <FieldInfoTooltip
+                      text={t(field.description)}
+                      label={field.label ? t(field.label) : undefined}
+                    />
+                  )}
+                </Div>
+              ) : (
+                <Div className="flex items-center space-x-3 py-2">
+                  <FormControl>
+                    <Switch
+                      name={formField.name}
+                      checked={formField.value === true}
+                      onCheckedChange={(checked) => formField.onChange(checked)}
+                      disabled={isDisabled || field.disabled || field.readonly}
+                      className="data-[state=checked]:bg-primary"
+                    />
+                  </FormControl>
+                  {switchLabel && (
+                    <>
+                    <FormLabel className="text-sm font-normal cursor-pointer leading-relaxed flex items-center gap-1.5">
+                      <Span>{t(switchLabel)}</Span>
+                      {field.description && descriptionStyle === "inline" && (
+                        <Div className="flex items-center gap-1">
+                          <Info className="h-3.5 w-3.5 text-muted-foreground flex-shrink-0" />
+                          <Span className="text-xs text-muted-foreground opacity-75">
+                            {t(field.description)}
+                          </Span>
+                        </Div>
+                      )}
+                    </FormLabel>
+                    {field.description && descriptionStyle === "tooltip" && (
+                      <FieldInfoTooltip
+                        text={t(field.description)}
+                        label={field.label ? t(field.label) : undefined}
+                      />
+                    )}
+                    </>
+                  )}
+                </Div>
+              )}
+            </Div>
+
+            {fieldState.error && (
+              <Div className="flex items-center gap-2 text-sm text-destructive">
+                <AlertCircle className="h-4 w-4" />
+                <FormMessage t={t} />
+              </Div>
+            )}
+          </FormItem>
+        );
+      }}
+    />
+  );
+}
+
+export default BooleanFieldWidget;

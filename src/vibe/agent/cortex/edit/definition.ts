@@ -1,0 +1,290 @@
+/**
+ * Cortex Edit Definition
+ * PATCH endpoint for find-and-replace editing within a file
+ */
+
+import { dateSchema } from "next-vibe/core/definition/common.schema";
+import { createEndpoint } from "next-vibe/core/definition/create-i18n";
+import {
+  EndpointErrorTypes,
+  FieldDataType,
+  Methods,
+  WidgetType,
+} from "next-vibe/core/definition/enums";
+import { UserRole } from "next-vibe/identity/roles/enum";
+import { lazyWidget } from "next-vibe/unified-ui/_shared/lazy-widget";
+import { customWidgetObject } from "next-vibe/unified-ui/_shared/utils";
+import {
+  requestField,
+  responseField,
+} from "next-vibe/unified-ui/_shared/utils-i18n";
+import { apiClient } from "next-vibe/unified-ui/hooks/store";
+import { z } from "zod";
+
+import { shownPath } from "../_shared/roots";
+import { cortexDiffSchema } from "../_shared/content-diff";
+import { CORTEX_EDIT_ALIAS, resolveCortexIcon } from "../constants";
+import { scopedTranslation } from "./i18n";
+
+const CortexEditWidget = lazyWidget(() =>
+  import("./widget").then((m) => ({ default: m.CortexEditWidget })),
+);
+
+const { PATCH } = createEndpoint({
+  scopedTranslation,
+  method: Methods.PATCH,
+  path: ["vibe", "agent", "cortex", "edit"],
+  aliases: [CORTEX_EDIT_ALIAS] as const,
+  allowedRoles: [UserRole.CUSTOMER, UserRole.ADMIN] as const,
+  defaultAiPinned: [UserRole.CUSTOMER, UserRole.ADMIN] as const,
+
+  title: "patch.title" as const,
+  titleShort: "patch.titleShort" as const,
+  description: "patch.description" as const,
+  dynamicTitle: ({ request, done }) => {
+    if (request?.path) {
+      return {
+        message: done
+          ? ("patch.dynamicTitle" as const)
+          : ("patch.plannedTitle" as const),
+        messageParams: { path: shownPath(request.path) },
+      };
+    }
+    return undefined;
+  },
+  statusBadge: {
+    loading: {
+      label: "patch.status.loading" as const,
+      color: "bg-amber-500/10 text-amber-500",
+    },
+    done: {
+      label: "patch.status.done" as const,
+      color: "bg-green-500/10 text-green-500",
+    },
+  },
+  icon: "pencil",
+  dynamicIcon: ({ request }) => resolveCortexIcon(request?.path),
+  resultSummary: ({ response }) => ({ filesChanged: [response.responsePath] }),
+  category: "cortex",
+  tags: ["patch.tags.cortex" as const],
+  defaultExpanded: false,
+
+  options: {
+    mutationOptions: {
+      // The change is stored as a new version: an open history or file view
+      // would keep showing the state from before it.
+      onSuccess: async (data) => {
+        const [historyDef, readDef] = await Promise.all([
+          import("../revisions/definition"),
+          import("../read/definition"),
+        ]);
+        await Promise.all([
+          apiClient.refetchEndpointVariants(
+            historyDef.default.GET,
+            data.logger,
+          ),
+          apiClient.refetchEndpointVariants(readDef.default.GET, data.logger),
+        ]);
+      },
+    },
+  },
+
+  fields: customWidgetObject({
+    render: CortexEditWidget,
+    usage: { request: "data", response: true } as const,
+    children: {
+      path: requestField(scopedTranslation, {
+        type: WidgetType.FORM_FIELD,
+        fieldType: FieldDataType.TEXT,
+        label: "patch.fields.path.label" as const,
+        description: "patch.fields.path.description" as const,
+        columns: 12,
+        schema: z.string().min(1),
+      }),
+      find: requestField(scopedTranslation, {
+        type: WidgetType.FORM_FIELD,
+        fieldType: FieldDataType.TEXTAREA,
+        label: "patch.fields.find.label" as const,
+        description: "patch.fields.find.description" as const,
+        columns: 12,
+        schema: z.string().min(1),
+      }),
+      replace: requestField(scopedTranslation, {
+        type: WidgetType.FORM_FIELD,
+        fieldType: FieldDataType.TEXTAREA,
+        label: "patch.fields.replace.label" as const,
+        description: "patch.fields.replace.description" as const,
+        columns: 12,
+        // An empty text deletes what was found.
+        schema: z.string(),
+      }),
+      replaceAll: requestField(scopedTranslation, {
+        type: WidgetType.FORM_FIELD,
+        fieldType: FieldDataType.BOOLEAN,
+        label: "patch.fields.replaceAll.label" as const,
+        description: "patch.fields.replaceAll.description" as const,
+        columns: 6,
+        schema: z.boolean().optional(),
+      }),
+
+      // === RESPONSE ===
+      responsePath: responseField(scopedTranslation, {
+        type: WidgetType.TEXT,
+        label: "patch.response.path.content" as const,
+        schema: z.string(),
+        fieldName: "path",
+      }),
+      size: responseField(scopedTranslation, {
+        type: WidgetType.BADGE,
+        text: "patch.response.size.text" as const,
+        schema: z.number(),
+      }),
+      replacements: responseField(scopedTranslation, {
+        type: WidgetType.BADGE,
+        text: "patch.response.replacements.text" as const,
+        schema: z.number(),
+      }),
+      updatedAt: responseField(scopedTranslation, {
+        type: WidgetType.TEXT,
+        label: "patch.response.updatedAt.content" as const,
+        schema: dateSchema,
+      }),
+      // Optional: tool results stored before diffs existed have neither.
+      revisionId: responseField(scopedTranslation, {
+        type: WidgetType.TEXT,
+        label: "patch.response.revisionId.content" as const,
+        schema: z.uuid().nullish(),
+      }),
+      diff: responseField(scopedTranslation, {
+        type: WidgetType.TEXT,
+        label: "patch.response.diff.content" as const,
+        schema: cortexDiffSchema.nullish(),
+      }),
+      // Memory files only: whether the file is part of every prompt, whether
+      // all of it fits, and which lines do not (T-243).
+      pinned: responseField(scopedTranslation, {
+        type: WidgetType.BADGE,
+        text: "patch.response.pinned.text" as const,
+        schema: z.boolean().optional(),
+      }),
+      pinFits: responseField(scopedTranslation, {
+        type: WidgetType.BADGE,
+        text: "patch.response.pinFits.text" as const,
+        schema: z.boolean().optional(),
+      }),
+      note: responseField(scopedTranslation, {
+        type: WidgetType.TEXT,
+        label: "patch.response.note.content" as const,
+        schema: z.string().optional(),
+      }),
+    },
+  }),
+
+  // This op owns its `node-written` event. `requestFields` carry the edit the
+  // user submitted; the peer's onRemoteEvent re-runs editFile. Server-only — no
+  // client cache to update, so clientDelivery: false.
+  events: {
+    "node-written": {
+      remoteEvent: true as const,
+      clientDelivery: false as const,
+      allowedRoles: [UserRole.CUSTOMER, UserRole.ADMIN] as const,
+      requestFields: ["path", "find", "replace", "replaceAll"] as const,
+      syncDomain: "documents" as const,
+    },
+  },
+
+  errorTypes: {
+    [EndpointErrorTypes.VALIDATION_FAILED]: {
+      title: "patch.errors.validation.title" as const,
+      description: "patch.errors.validation.description" as const,
+    },
+    [EndpointErrorTypes.NETWORK_ERROR]: {
+      title: "patch.errors.network.title" as const,
+      description: "patch.errors.network.description" as const,
+    },
+    [EndpointErrorTypes.UNAUTHORIZED]: {
+      title: "patch.errors.unauthorized.title" as const,
+      description: "patch.errors.unauthorized.description" as const,
+    },
+    [EndpointErrorTypes.FORBIDDEN]: {
+      title: "patch.errors.forbidden.title" as const,
+      description: "patch.errors.forbidden.description" as const,
+    },
+    [EndpointErrorTypes.NOT_FOUND]: {
+      title: "patch.errors.notFound.title" as const,
+      description: "patch.errors.notFound.description" as const,
+    },
+    [EndpointErrorTypes.SERVER_ERROR]: {
+      title: "patch.errors.server.title" as const,
+      description: "patch.errors.server.description" as const,
+    },
+    [EndpointErrorTypes.UNKNOWN_ERROR]: {
+      title: "patch.errors.unknown.title" as const,
+      description: "patch.errors.unknown.description" as const,
+    },
+    [EndpointErrorTypes.UNSAVED_CHANGES]: {
+      title: "patch.errors.unsavedChanges.title" as const,
+      description: "patch.errors.unsavedChanges.description" as const,
+    },
+    [EndpointErrorTypes.CONFLICT]: {
+      title: "patch.errors.conflict.title" as const,
+      description: "patch.errors.conflict.description" as const,
+    },
+  },
+
+  successTypes: {
+    title: "patch.success.title" as const,
+    description: "patch.success.description" as const,
+  },
+
+  examples: {
+    requests: {
+      findReplace: {
+        path: "/documents/notes/meeting.md",
+        find: "TODO",
+        replace: "DONE",
+      },
+      replaceAll: {
+        path: "/documents/tasks/fix-auth.md",
+        find: "login page",
+        replace: "sign-in page",
+        replaceAll: true,
+      },
+    },
+    responses: {
+      edited: {
+        responsePath: "/documents/notes/meeting.md",
+        size: 120,
+        replacements: 2,
+        updatedAt: "2026-04-17T15:00:00Z",
+        revisionId: "4f9c2b1e-7a3d-4c8e-9b2a-1d5e6f7a8b9c",
+        diff: {
+          added: 2,
+          removed: 2,
+          truncated: false,
+          hunks: [
+            {
+              oldStart: 3,
+              oldLines: 4,
+              newStart: 3,
+              newLines: 4,
+              lines: [
+                " ## Action items",
+                "-- TODO: send recap",
+                "-- TODO: book room",
+                "+- DONE: send recap",
+                "+- DONE: book room",
+                " ",
+              ],
+            },
+          ],
+        },
+      },
+    },
+  },
+});
+
+export type CortexEditResponseOutput = typeof PATCH.types.ResponseOutput;
+
+const definitions = { PATCH };
+export default definitions;

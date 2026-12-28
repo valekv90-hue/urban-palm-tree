@@ -1,0 +1,164 @@
+export const translations = {
+  tags: {
+    studio: "Media Studio",
+    history: "History",
+  },
+  get: {
+    title: "Your generations",
+    titleShort: "Generations",
+    description:
+      "Images, videos, music, sound effects, speech and transcripts you made in the Studio, in chat or via the API. Newest first.",
+    fields: {
+      kind: {
+        label: "Type",
+        description:
+          "image, video, music, sound, speech or transcribe. Leave empty for everything.",
+      },
+      cursor: {
+        label: "Page cursor",
+        description:
+          "Leave empty for the newest results. To continue, pass nextCursor from the previous page.",
+      },
+      requestId: {
+        label: "Request ID",
+        description:
+          "Only the Studio run started by the web request with this ID. Leave empty to list everything.",
+      },
+    },
+    response: {
+      deletable: "Can delete",
+      items: "Generations",
+      id: "ID",
+      kind: "Type",
+      title: "Prompt",
+      createdAt: "Created",
+      status: "Status",
+      url: "File",
+      transcript: "Transcript",
+      credits: "Credits",
+      modelName: "Model used",
+      model: "Model",
+      settings: "Settings",
+      source: "Made in",
+      threadId: "Thread",
+      rootFolderId: "Folder",
+      nextCursor: "Next page cursor",
+    },
+    success: {
+      title: "History loaded",
+      description: "Your generations are listed.",
+    },
+    errors: {
+      validation: {
+        title: "Invalid filter",
+        description: "Check the type and page, then try again.",
+      },
+      unauthorized: {
+        title: "Not signed in",
+        description: "Sign in to see your generations.",
+      },
+      forbidden: {
+        title: "No access",
+        description: "You can only see your own generations.",
+      },
+      notFound: {
+        title: "Nothing here",
+        description: "No generations match this filter.",
+      },
+      server: {
+        title: "History unavailable",
+        description: "Your history could not load. Try again in a moment.",
+      },
+      network: {
+        title: "Connection lost",
+        description: "Check your connection and try again.",
+      },
+      unknown: {
+        title: "Something went wrong",
+        description: "Your history could not load. Try again.",
+      },
+      conflict: {
+        title: "History changed",
+        description: "Reload to see the latest results.",
+      },
+      unsavedChanges: {
+        title: "Unsaved changes",
+        description: "Save or discard your changes first.",
+      },
+    },
+  },
+  delete: {
+    title: "Delete media",
+    action: "Delete",
+    description: "Permanently delete one of your items from Media Studio.",
+    confirmTitle: "Delete this item?",
+    confirmDescription:
+      "This permanently removes the item from your library and deletes any file we store for it.",
+    cancel: "Cancel",
+    deleted: "Media deleted",
+    failed: "This item could not be deleted. Try again.",
+    notFound: "This item is missing or you don’t have access.",
+    inProgress: "Wait for generation to finish before deleting this item.",
+    invalid: "Use the item ID and source from media-history.",
+    idHint: "ID of the item in your media history.",
+    sourceHint: "Where the item was created.",
+    unavailable: "Media deleted or unavailable",
+  },
+  widget: {
+    title: "Your generations",
+    titles: {
+      image: "Your images",
+      video: "Your videos",
+      music: "Your tracks",
+      sound: "Your sound effects",
+      speech: "Your voiceovers",
+      transcribe: "Your transcripts",
+    },
+    count: "{{count}} total",
+    error: "Your history did not load.",
+    retry: "Try again",
+    loadMore: "Load more",
+    loadingMore: "Loading",
+    loadMoreFailed: "More results did not load.",
+    endOfList: "That is everything.",
+    moreHint:
+      "Showing {{shown}} of {{count}}. Older results: cursor {{cursor}}",
+    emptyTitle: "Nothing made yet",
+    emptyHint: "Every result you generate lands here, ready to download.",
+    emptyKindHint: "Your first result appears here the moment it finishes.",
+    runAgain: "Run again",
+    editImage: "Edit this image",
+    upscaleImage: "Upscale this image",
+    upscaled: "Upscaled {{title}}",
+    download: "Download",
+    copyPrompt: "Copy prompt",
+    copied: "Copied",
+    copyFailed: "Copy blocked",
+    openInChat: "Open in chat",
+    continueInChat: "Continue in chat",
+    chatPrompt: "Here is what I made: {{url}}\n\nPrompt: {{prompt}}",
+    open: "Open full size",
+    credits: "{{amount}} credits",
+    source: {
+      studio: "via Studio",
+      chat: "via Chat",
+      api: "via API",
+    },
+    status: {
+      queued: "Queued",
+      running: "Generating",
+      saving: "Saving file",
+      completed: "Done",
+      failed: "Failed",
+    },
+    pendingHint: "Video and music can take a few minutes.",
+    kinds: {
+      image: "Image",
+      video: "Video",
+      music: "Music",
+      sound: "Sound",
+      speech: "Speech",
+      transcribe: "Transcript",
+    },
+  },
+};

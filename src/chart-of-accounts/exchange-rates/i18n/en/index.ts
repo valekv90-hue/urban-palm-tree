@@ -1,0 +1,115 @@
+export const translations = {
+  category: "Accounting",
+  tags: {
+    ledger: "ledger",
+    fx: "fx",
+    rates: "exchange-rates",
+  },
+  fields: {
+    companyId: "Company",
+    baseCurrency: "1 unit of",
+    quoteCurrency: "Costs in",
+    rate: "Exchange rate",
+    rateDate: "Date",
+    source: "From",
+    asOfDate: "Value on",
+    dryRun: "Preview only",
+    postReversalNextDay: "Undo it automatically the next day",
+    currency: "Currency",
+    limit: "Max rows",
+  },
+  list: {
+    title: "Exchange rates",
+    titleShort: "Exchange rates",
+    description:
+      "Rates used to turn other currencies into yours. The European Central Bank publishes them every working day.",
+    syncEcbAction: "Get today's rates",
+    setManualAction: "Enter a rate",
+    revalueAction: "Value open amounts at year-end",
+    empty: "No exchange rates yet",
+    countLabel: "Stored rates",
+    latestDate: "Latest rate date",
+    sourceEcb: "Central Bank",
+    sourceManual: "Entered by hand",
+    success: "Exchange rates loaded",
+  },
+  set: {
+    title: "Enter an exchange rate",
+    description:
+      "Your rate counts for this company on that day, before the rate of the European Central Bank.",
+    action: "Save rate",
+    success: "Exchange rate saved",
+    reads: "1 {{base}} = {{rate}} {{quote}}",
+  },
+  sync: {
+    title: "Get today's exchange rates",
+    description: "Loads the latest euro rates of the European Central Bank.",
+    action: "Get rates",
+    success: "Exchange rates loaded",
+    upsertedCount: "Rates updated",
+  },
+  revaluation: {
+    title: "Value open amounts in other currencies",
+    description:
+      "At the end of a period, open invoices, bills and bank balances in other currencies are valued at that day's rate. The gain or loss is booked.",
+    action: "Run FX revaluation",
+    previewAction: "Preview revaluation",
+    postAction: "Book the difference",
+    success: "FX revaluation completed",
+    noAdjustments: "Nothing is open in another currency.",
+    functionalCurrency: "Your currency",
+    totalUnrealized: "Gain or loss from rates",
+    journalEntryId: "Revaluation journal entry",
+    reversalEntryId: "Next-day reversal entry",
+    missingRates: "No rate found for",
+    account: "Account",
+    foreignBalance: "Original balance",
+    carryingFunctional: "Value in the books",
+    closingRate: "Rate that day",
+    revaluedFunctional: "New value",
+    unrealizedDelta: "Difference",
+    previewBanner: "Not booked yet",
+    postedBanner: "The difference is booked",
+    parametersSection: "Day",
+    openJournal: "Open journal entry",
+  },
+  errors: {
+    validation: {
+      title: "Invalid input",
+      description: "Check the currency codes, date, and exchange rate values.",
+    },
+    unauthorized: {
+      title: "Sign in required",
+      description: "Authenticate to access exchange rates and FX revaluation.",
+    },
+    forbidden: {
+      title: "Access denied",
+      description: "Accountant permissions are required for this action.",
+    },
+    notFound: {
+      title: "Not found",
+      description: "Requested company or exchange rate data was not found.",
+    },
+    conflict: {
+      title: "Conflict",
+      description:
+        "Open accounting period or required FX accounts are missing.",
+    },
+    network: {
+      title: "Network error",
+      description: "Could not reach the ECB exchange rate feed.",
+    },
+    server: {
+      title: "Server error",
+      description: "An unexpected error occurred while processing FX data.",
+    },
+    unknown: {
+      title: "Unknown error",
+      description: "An unexpected error occurred.",
+    },
+    unsavedChanges: {
+      title: "Unsaved changes",
+      description: "You have unsaved changes.",
+    },
+  },
+};

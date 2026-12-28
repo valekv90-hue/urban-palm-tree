@@ -1,0 +1,567 @@
+/**
+ * AP Bill Get Repository
+ * Retrieves a single bill with all line items
+ */
+
+import "server-only";
+
+import { and, desc, eq, inArray, isNull, or, sql } from "drizzle-orm";
+import type { CountryLanguage } from "next-vibe/core/i18n/core/config";
+import { defaultLocale } from "next-vibe/core/i18n/core/config";
+import type { ResponseType } from "next-vibe/core/route/response.schema";
+import {
+  ErrorResponseTypes,
+  fail,
+  success,
+} from "next-vibe/core/route/response.schema";
+import { parseError } from "next-vibe/core/utils/parse-error";
+import { db } from "next-vibe/database";
+import type { EndpointLogger } from "next-vibe/logger/types";
+import { z } from "zod";
+
+import { journalEntries } from "@/chart-of-accounts/db";
+import {
+  JournalEntryStatus,
+  JournalSourceType,
+} from "@/chart-of-accounts/enum";
+import { CompanyMemberRole } from "@/companies/enum";
+import { CompanyAuthRepository } from "@/companies/repository";
+import {
+  findBankBillStatement,
+  hasSupplierBillCandidate,
+  readBankBillOrigin,
+} from "@/finance/bank/followup/bill-provenance";
+import { accountingOriginals } from "@/finance/document-archive/db";
+import { getBillPaymentsSubquery } from "@/finance/document-balance";
+import {
+  canManageCompanyDocuments,
+  getDocumentCompanies,
+} from "@/finance/document-company-scope";
+import { mailboxTaxPending } from "@/finance/supplier-evidence/tax-pending";
+import { BillStatus } from "@/payment/enum";
+import { purchaseOrderLines, purchaseOrders } from "@/purchasing/db";
+import { reviewVendorTierPrices } from "@/purchasing/vendor-price/shared";
+import { getLineSettlementPolicy } from "@/tax/line-settlement";
+import { CompanyTaxRegime } from "@/tax/regime/enum";
+import { getCompanyTaxRegime } from "@/tax/regime/policy";
+
+import { paymentBillLines, paymentBills } from "../../../db";
+import {
+  vendorCreditAllocations,
+  vendorCreditNotes,
+} from "../../../vendor-credit/db";
+import {
+  VendorCreditAllocationKind,
+  VendorCreditStatus,
+} from "../../../vendor-credit/enum";
+import {
+  billLinesMatchHeader,
+  hasBillSourceEvidence,
+} from "../../create/amounts";
+import { readBillDuplicates } from "../../duplicates";
+import { findExistingBankBookings } from "../../existing-booking";
+import {
+  pickExistingBooking,
+  readExistingBookingLink,
+} from "../../existing-booking-match";
+import { getBillReverseChargeSupplier } from "../../reverse-charge";
+import type { BillGetResponseOutput, BillGetUrlPathParams } from "./definition";
+import { ExistingBookingState } from "./enum";
+import { scopedTranslation } from "./i18n";
+
+export class BillGetRepository {
+  /**
+   * The already booked bank payment this bill is (or will be) attached to as
+   * evidence, so the bill page can say that nothing is booked twice.
+   */
+  private static async existingBooking(
+    bill: typeof paymentBills.$inferSelect,
+    canPreview: boolean,
+  ): Promise<BillGetResponseOutput["existingBooking"]> {
+    const link = readExistingBookingLink(bill.metadata);
+    if (link) {
+      const numbers = await db
+        .select({ number: journalEntries.entryNumber })
+        .from(journalEntries)
+        .where(
+          and(
+            eq(journalEntries.companyId, bill.companyId),
+            inArray(journalEntries.id, link.journalEntryIds),
+          ),
+        );
+      return {
+        state: ExistingBookingState.LINKED,
+        bookedDate: link.bookedDate,
+        amount: link.amount,
+        currency: link.currency,
+        journalNumbers: numbers.map(({ number }) => number),
+        usesSupplierVat: link.vatReviews?.at(-1)?.useSupplierVat,
+        candidates: [],
+      };
+    }
+    if (
+      !canPreview ||
+      (bill.status !== BillStatus.DRAFT && bill.status !== BillStatus.RECEIVED)
+    ) {
+      return null;
+    }
+    const pick = pickExistingBooking(await findExistingBankBookings(db, bill));
+    if (pick.kind === "one") {
+      const { candidate } = pick;
+      return {
+        state: ExistingBookingState.ON_APPROVAL,
+        bookedDate: candidate.bookedDate,
+        amount: candidate.amount,
+        currency: candidate.currency,
+        journalNumbers: candidate.journalEntries.flatMap(({ number }) =>
+          number ? [number] : [],
+        ),
+        candidates: [],
+      };
+    }
+    if (pick.kind !== "choose") {
+      return null;
+    }
+    const [first] = pick.candidates;
+    return first
+      ? {
+          state: ExistingBookingState.CHOOSE,
+          bookedDate: first.bookedDate,
+          amount: first.amount,
+          currency: first.currency,
+          journalNumbers: [],
+          candidates: pick.candidates.map((candidate) => ({
+            lineId: candidate.lineId,
+            bookedDate: candidate.bookedDate,
+            amount: candidate.amount,
+            currency: candidate.currency,
+            counterparty: candidate.counterparty,
+          })),
+        }
+      : null;
+  }
+
+  private static async reviewTierPrices(
+    bill: typeof paymentBills.$inferSelect,
+    lines: (typeof paymentBillLines.$inferSelect)[],
+    vendorId: string,
+  ): Promise<Map<string, number>> {
+    const linkedIds = lines.flatMap(({ purchaseOrderLineId }) =>
+      purchaseOrderLineId ? [purchaseOrderLineId] : [],
+    );
+    const orderLines =
+      bill.purchaseOrderId && linkedIds.length > 0
+        ? await db
+            .select({
+              id: purchaseOrderLines.id,
+              productId: purchaseOrderLines.productId,
+              quantity: purchaseOrderLines.quantity,
+            })
+            .from(purchaseOrderLines)
+            .innerJoin(
+              purchaseOrders,
+              eq(purchaseOrders.id, purchaseOrderLines.poId),
+            )
+            .where(
+              and(
+                inArray(purchaseOrderLines.id, linkedIds),
+                eq(purchaseOrders.id, bill.purchaseOrderId),
+                eq(purchaseOrders.companyId, bill.companyId),
+                eq(purchaseOrders.vendorId, vendorId),
+                eq(purchaseOrders.currency, bill.currency),
+              ),
+            )
+        : [];
+    const orderByLine = new Map(orderLines.map((line) => [line.id, line]));
+
+    return await reviewVendorTierPrices(
+      db,
+      { companyId: bill.companyId, vendorId, currency: bill.currency },
+      lines.flatMap((line) => {
+        if (!line.purchaseOrderLineId) {
+          return [line];
+        }
+        // A partial bill inherits the tier of the original ordered quantity.
+        const orderLine = orderByLine.get(line.purchaseOrderLineId);
+        return orderLine &&
+          (!line.productId || line.productId === orderLine.productId)
+          ? [
+              {
+                ...line,
+                productId: orderLine.productId,
+                quantity: orderLine.quantity,
+              },
+            ]
+          : [];
+      }),
+    );
+  }
+
+  static async getBill(
+    userId: string,
+    urlPathParams: BillGetUrlPathParams,
+    logger: EndpointLogger,
+    locale: CountryLanguage = defaultLocale,
+  ): Promise<ResponseType<BillGetResponseOutput>> {
+    const { t } = scopedTranslation.scopedT(locale);
+
+    try {
+      const [bill] = await db
+        .select()
+        .from(paymentBills)
+        .where(eq(paymentBills.id, urlPathParams.billId))
+        .limit(1);
+
+      if (!bill) {
+        return fail({
+          message: t("get.errors.notFound.title"),
+          errorType: ErrorResponseTypes.NOT_FOUND,
+        });
+      }
+
+      // Verify company membership
+      const authResult = await CompanyAuthRepository.requireMember(
+        userId,
+        bill.companyId,
+        CompanyMemberRole.VIEWER,
+        logger,
+        locale,
+      );
+      if (!authResult.success) {
+        return authResult;
+      }
+
+      const [company] = await getDocumentCompanies(userId, bill.companyId);
+      if (!company) {
+        return fail({
+          message: t("get.errors.forbidden.title"),
+          errorType: ErrorResponseTypes.FORBIDDEN,
+        });
+      }
+
+      const lines = await db
+        .select()
+        .from(paymentBillLines)
+        .where(eq(paymentBillLines.billId, bill.id))
+        .orderBy(paymentBillLines.sortOrder);
+
+      const journalReferences =
+        bill.journalEntryId || bill.status === BillStatus.PAID
+          ? await db
+              .select({
+                id: journalEntries.id,
+                number: journalEntries.entryNumber,
+                sourceType: journalEntries.sourceType,
+              })
+              .from(journalEntries)
+              .where(
+                and(
+                  eq(journalEntries.companyId, bill.companyId),
+                  eq(journalEntries.sourceId, bill.id),
+                  isNull(journalEntries.reversalOfId),
+                  inArray(journalEntries.status, [
+                    JournalEntryStatus.POSTED,
+                    JournalEntryStatus.REVERSED,
+                  ]),
+                  or(
+                    bill.journalEntryId
+                      ? and(
+                          eq(journalEntries.id, bill.journalEntryId),
+                          eq(
+                            journalEntries.sourceType,
+                            JournalSourceType.AP_BILL,
+                          ),
+                        )
+                      : undefined,
+                    bill.status === BillStatus.PAID
+                      ? eq(
+                          journalEntries.sourceType,
+                          JournalSourceType.AP_PAYMENT,
+                        )
+                      : undefined,
+                  ),
+                ),
+              )
+              .orderBy(
+                sql`CASE WHEN ${journalEntries.sourceType} = ${JournalSourceType.AP_BILL} THEN 0 ELSE 1 END`,
+              )
+              .limit(3)
+          : [];
+      const approval = journalReferences.find(
+        ({ sourceType }) => sourceType === JournalSourceType.AP_BILL,
+      );
+      const payments = journalReferences.filter(
+        ({ sourceType }) => sourceType === JournalSourceType.AP_PAYMENT,
+      );
+      const payment = payments.length === 1 ? payments[0] : undefined;
+      // Every payment posting (cash, write-off, advance use) with its
+      // reversal state, so each one can be undone on its own.
+      const paymentJournals =
+        bill.status === BillStatus.APPROVED || bill.status === BillStatus.PAID
+          ? await db
+              .select({
+                id: journalEntries.id,
+                number: journalEntries.entryNumber,
+                date: journalEntries.date,
+                reversedById: journalEntries.reversedById,
+              })
+              .from(journalEntries)
+              .where(
+                and(
+                  eq(journalEntries.companyId, bill.companyId),
+                  eq(journalEntries.sourceId, bill.id),
+                  eq(journalEntries.sourceType, JournalSourceType.AP_PAYMENT),
+                  isNull(journalEntries.reversalOfId),
+                  inArray(journalEntries.status, [
+                    JournalEntryStatus.POSTED,
+                    JournalEntryStatus.REVERSED,
+                  ]),
+                ),
+              )
+              .orderBy(journalEntries.date, journalEntries.entryNumber)
+          : [];
+
+      // Partial payments, write-offs and bank splits all count here.
+      const settles =
+        bill.status === BillStatus.APPROVED || bill.status === BillStatus.PAID;
+      const billPayments = getBillPaymentsSubquery(
+        db,
+        bill.companyId,
+        bill.currency,
+      );
+      const [paidRow] = settles
+        ? await db
+            .select({ paid: billPayments.paid })
+            .from(billPayments)
+            .where(sql`${billPayments.billId} = ${bill.id}`)
+        : [];
+      const paidUnits = Math.round(Number(paidRow?.paid ?? 0) * 10_000);
+      // Supplier credit notes for this bill: the note it corrects and every
+      // note with credit set against it (live allocations count as settled).
+      const creditRows = await db
+        .select({
+          id: vendorCreditNotes.id,
+          creditNoteNumber: vendorCreditNotes.creditNoteNumber,
+          status: vendorCreditNotes.status,
+          total: vendorCreditNotes.total,
+          allocated:
+            sql<number>`coalesce(sum(${vendorCreditAllocations.amount}) filter (
+            where ${vendorCreditAllocations.billId} = ${bill.id}
+              and ${vendorCreditAllocations.kind} = ${VendorCreditAllocationKind.BILL}
+              and ${vendorCreditAllocations.reversedAt} is null
+              and ${vendorCreditNotes.status} = ${VendorCreditStatus.POSTED}
+          ), 0)`.mapWith(Number),
+        })
+        .from(vendorCreditNotes)
+        .leftJoin(
+          vendorCreditAllocations,
+          eq(vendorCreditAllocations.creditNoteId, vendorCreditNotes.id),
+        )
+        .where(
+          and(
+            eq(vendorCreditNotes.companyId, bill.companyId),
+            or(
+              eq(vendorCreditNotes.originalBillId, bill.id),
+              eq(vendorCreditAllocations.billId, bill.id),
+            ),
+          ),
+        )
+        .groupBy(
+          vendorCreditNotes.id,
+          vendorCreditNotes.creditNoteNumber,
+          vendorCreditNotes.status,
+          vendorCreditNotes.total,
+        )
+        .orderBy(vendorCreditNotes.issueDate);
+      const creditedUnits = settles
+        ? creditRows.reduce(
+            (sum, row) => sum + Math.round(row.allocated * 10_000),
+            0,
+          )
+        : 0;
+      const totalUnits = Math.round(bill.total * 10_000);
+
+      const taxSnapshot = z
+        .object({
+          inputVatDeductible: z.boolean().optional(),
+          reverseCharge: z
+            .object({
+              base: z.number(),
+              ratePercent: z.number(),
+              amount: z.number(),
+              eurBase: z.number().optional(),
+              eurAmount: z.number().optional(),
+            })
+            .nullish(),
+        })
+        .safeParse(bill.metadata);
+      const canManage = canManageCompanyDocuments(authResult.data.role);
+      const archivedOriginals = canManage
+        ? await db
+            .select({
+              id: accountingOriginals.id,
+              filename: accountingOriginals.filename,
+              mimeType: accountingOriginals.mimeType,
+            })
+            .from(accountingOriginals)
+            .where(
+              and(
+                eq(accountingOriginals.companyId, bill.companyId),
+                eq(accountingOriginals.billId, bill.id),
+              ),
+            )
+            .orderBy(desc(accountingOriginals.sequence))
+            .limit(1)
+        : [];
+      const duplicates = canManage
+        ? await readBillDuplicates(db, {
+            companyId: bill.companyId,
+            billId: bill.id,
+            limit: 5,
+          })
+        : undefined;
+      const bankOrigin = readBankBillOrigin(bill);
+      const bankStatement =
+        canManage && bankOrigin
+          ? await findBankBillStatement(db, bill, bankOrigin)
+          : undefined;
+      const bankSupplierDocument = bankOrigin?.originalSupplierInvoicePending
+        ? "missing"
+        : bankOrigin?.supplierDocumentLinkedAfterPosting
+          ? "linkedAfterPosting"
+          : undefined;
+      const vendor = z.object({ vendorId: z.uuid() }).safeParse(bill.metadata);
+      const tierVendorId =
+        bill.vendorId ?? (vendor.success ? vendor.data.vendorId : undefined);
+      const tierDifferences = tierVendorId
+        ? await BillGetRepository.reviewTierPrices(bill, lines, tierVendorId)
+        : undefined;
+      const possibleBankDuplicate =
+        canManage &&
+        bill.status === BillStatus.RECEIVED &&
+        (bankSupplierDocument === "missing" ||
+          (!bankOrigin && Boolean(bill.billNumber?.trim()))) &&
+        (await hasSupplierBillCandidate(
+          db,
+          {
+            companyId: bill.companyId,
+            vendorId: vendor.success ? vendor.data.vendorId : null,
+            supplierName: bill.supplierName,
+            currency: bill.currency,
+            total: bill.total,
+            date: bill.billDate,
+            excludedBillId: bill.id,
+          },
+          bankSupplierDocument === "missing"
+            ? "numbered-document"
+            : "bank-pending",
+        ));
+      const canRecordReverseCharge =
+        canManage &&
+        bankSupplierDocument !== "missing" &&
+        bill.status === BillStatus.RECEIVED &&
+        (await getCompanyTaxRegime(db, bill.companyId, bill.billDate)).code ===
+          CompanyTaxRegime.DE_SMALL_BUSINESS;
+      const pendingTax = mailboxTaxPending(bill.metadata);
+      const existingBooking = await BillGetRepository.existingBooking(
+        bill,
+        canManage && !bankOrigin,
+      );
+      const reviewLineTotals =
+        canManage &&
+        bill.status === BillStatus.DRAFT &&
+        !pendingTax &&
+        !hasBillSourceEvidence(bill.metadata) &&
+        !billLinesMatchHeader(bill, lines);
+      return success({
+        id: bill.id,
+        original: archivedOriginals[0],
+        taxPending: Boolean(pendingTax),
+        existingBooking,
+        lineReviewRequired: reviewLineTotals,
+        taxReviewId: canManage ? pendingTax?.reviewId : undefined,
+        companyName: company.name,
+        canManage,
+        duplicateCandidates: duplicates?.pairs,
+        hasMoreDuplicates: duplicates?.hasMore,
+        canRecordReverseCharge,
+        automaticReverseCharge:
+          canRecordReverseCharge &&
+          (await getBillReverseChargeSupplier(db, bill)).automatic,
+        bankSupplierDocument,
+        bankBookedDate: bankStatement?.bookedDate,
+        possibleBankDuplicate,
+        purchaseOrderId: bill.purchaseOrderId,
+        bankVendorId: canManage ? bankOrigin?.vendorId : undefined,
+        bankExpenseAccountId: canManage
+          ? bankOrigin?.expenseAccountId
+          : undefined,
+        inputVatDeductible: taxSnapshot.success
+          ? (taxSnapshot.data.inputVatDeductible ?? null)
+          : null,
+        reverseCharge: taxSnapshot.success
+          ? (taxSnapshot.data.reverseCharge ?? null)
+          : null,
+        companyId: bill.companyId,
+        supplierName: bill.supplierName,
+        supplierVatNumber: bill.supplierVatNumber,
+        billNumber: bill.billNumber,
+        billDate: bill.billDate,
+        dueDate: bill.dueDate,
+        currency: bill.currency,
+        lineSettlement: getLineSettlementPolicy(bill.currency, bill.metadata),
+        canEditLines:
+          canManage &&
+          bill.status === BillStatus.DRAFT &&
+          !bill.journalEntryId &&
+          !hasBillSourceEvidence(bill.metadata) &&
+          !reviewLineTotals,
+        subtotal: pendingTax ? null : bill.subtotal,
+        taxAmount: pendingTax ? null : bill.taxAmount,
+        total: bill.total,
+        status: bill.status,
+        notes: bill.notes,
+        journalEntryId: approval?.id ?? null,
+        approvalJournal: approval && {
+          id: approval.id,
+          number: approval.number,
+        },
+        settlementJournal: payment && {
+          id: payment.id,
+          number: payment.number,
+        },
+        paymentJournals: paymentJournals.map((entry) => ({
+          id: entry.id,
+          number: entry.number,
+          date: entry.date,
+          reversed: entry.reversedById !== null,
+        })),
+        paidAt: bill.paidAt,
+        amountPaid: (paidUnits - creditedUnits) / 10_000,
+        openAmount: settles
+          ? Math.max(0, totalUnits - paidUnits) / 10_000
+          : null,
+        amountCredited: creditedUnits / 10_000,
+        creditNotes: creditRows,
+        createdAt: bill.createdAt,
+        updatedAt: bill.updatedAt,
+        lines: lines.map((l) => ({
+          id: l.id,
+          description: l.description,
+          quantity: l.quantity,
+          unitPrice: l.unitPrice,
+          expectedVendorTierUnitPrice: tierDifferences?.get(l.id),
+          taxRate: l.taxRate,
+          taxAmount: l.taxAmount,
+          lineTotal: l.lineTotal,
+        })),
+      });
+    } catch (error) {
+      logger.error("Failed to get AP bill", parseError(error));
+      return fail({
+        message: t("get.errors.server.title"),
+        errorType: ErrorResponseTypes.INTERNAL_ERROR,
+      });
+    }
+  }
+}

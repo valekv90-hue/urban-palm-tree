@@ -1,0 +1,99 @@
+name: Desktop installer release
+
+# Manual only: builds the desktop installer on each OS and attaches the files
+# to an existing GitHub release (the self-host page links the latest release).
+# macOS signing + notarization needs the Apple secrets below; without them the
+# .dmg is built unsigned (Gatekeeper warns). Windows signing: WIN_CSC_LINK.
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing release tag to attach the installers to (vX.Y.Z)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+# A git transfer that goes silent for a minute ends itself, and the checkout tries
+# again, instead of using up the time of the job.
+env:
+  GIT_HTTP_LOW_SPEED_LIMIT: "1"
+  GIT_HTTP_LOW_SPEED_TIME: "60"
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: linux
+          - os: windows-latest
+            target: win
+          - os: macos-latest
+            target: mac
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - name: Checkout
+        id: checkout
+        uses: actions/checkout@v4
+        timeout-minutes: 5
+        continue-on-error: true
+        with:
+          ref: refs/tags/${{ inputs.tag }}
+          persist-credentials: false
+
+      - name: Checkout again after a failed download
+        if: steps.checkout.outcome == 'failure'
+        uses: actions/checkout@v4
+        timeout-minutes: 5
+        with:
+          ref: refs/tags/${{ inputs.tag }}
+          persist-credentials: false
+      - name: Load installer build tooling from the dispatch commit
+        shell: bash
+        env:
+          BUILD_SHA: ${{ github.sha }}
+        run: |
+          git fetch --depth=1 --no-tags origin "$BUILD_SHA"
+          git restore --source="$BUILD_SHA" -- src/vibe/platforms/electron/installer/build.ts
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: package.json
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+      - name: Build the installer
+        shell: bash
+        env:
+          INSTALLER_TARGET: ${{ matrix.target }}
+          # macOS: Developer ID certificate (.p12, base64) + notarization.
+          CSC_LINK: ${{ matrix.target == 'mac' && secrets.MAC_CSC_LINK || '' }}
+          CSC_KEY_PASSWORD: ${{ matrix.target == 'mac' && secrets.MAC_CSC_KEY_PASSWORD || '' }}
+          APPLE_ID: ${{ matrix.target == 'mac' && secrets.APPLE_ID || '' }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ matrix.target == 'mac' && secrets.APPLE_APP_SPECIFIC_PASSWORD || '' }}
+          APPLE_TEAM_ID: ${{ matrix.target == 'mac' && secrets.APPLE_TEAM_ID || '' }}
+          # Windows: code-signing certificate (.pfx, base64).
+          WIN_CSC_LINK: ${{ matrix.target == 'win' && secrets.WIN_CSC_LINK || '' }}
+          WIN_CSC_KEY_PASSWORD: ${{ matrix.target == 'win' && secrets.WIN_CSC_KEY_PASSWORD || '' }}
+        run: |
+          for credential in CSC_LINK CSC_KEY_PASSWORD APPLE_ID APPLE_APP_SPECIFIC_PASSWORD APPLE_TEAM_ID WIN_CSC_LINK WIN_CSC_KEY_PASSWORD; do
+            if [[ -z "${!credential}" ]]; then
+              unset "$credential"
+            fi
+          done
+          if [[ "$INSTALLER_TARGET" == mac && -z "${CSC_LINK:-}" ]]; then
+            export CSC_IDENTITY_AUTO_DISCOVERY=false
+          fi
+          bun src/vibe/platforms/cli/vibe-runtime.ts electron:build --app=installer --target="$INSTALLER_TARGET" --viBuild=false --generate=false
+      - name: Attach to the release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.tag }}
+        run: |
+          shopt -s nullglob
+          files=(dist/installer-release/*.exe dist/installer-release/*.dmg dist/installer-release/*.AppImage)
+          test ${#files[@]} -gt 0
+          gh release upload "$RELEASE_TAG" "${files[@]}" --clobber

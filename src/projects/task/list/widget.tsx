@@ -1,0 +1,371 @@
+"use client";
+
+import { Button } from "next-vibe/ui/components/button";
+import { Div } from "next-vibe/ui/components/div";
+import { Plus } from "next-vibe/ui/components/icons/Plus";
+import { Input } from "next-vibe/ui/components/input";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "next-vibe/ui/components/select";
+import { Span } from "next-vibe/ui/components/span";
+import { formatDocDate } from "next-vibe/unified-ui/_shared/format-money";
+import { usePickerCallback } from "next-vibe/unified-ui/_shared/picker-context";
+import {
+  useWidgetForm,
+  useWidgetIsInteractive,
+  useWidgetLocale,
+  useWidgetLogger,
+  useWidgetNavigation,
+  useWidgetTranslation,
+  useWidgetUser,
+  useWidgetValue,
+} from "next-vibe/unified-ui/_shared/use-widget-context";
+import { apiClient } from "next-vibe/unified-ui/hooks/store";
+import { useEndpoint } from "next-vibe/unified-ui/hooks/use-endpoint";
+import { CollectionSlots } from "next-vibe/unified-ui/templates/collection/slots";
+import { ControlPanelNewButton } from "next-vibe/unified-ui/templates/control-panel";
+import { type JSX, type ReactNode, useMemo, useState } from "react";
+
+import {
+  ProjectsScope,
+  ProjectsScopeDB,
+  ProjectStatus,
+  ProjectTaskStatus,
+} from "../../enum";
+import projectList, {
+  type ProjectListResponseOutput,
+} from "../../project/list/definition";
+import {
+  ProjectsFilterChips,
+  ProjectsListShell,
+} from "../../shared/list-shell";
+import { TaskStatusPill, useHoursLabel } from "../../shared/widget-parts";
+import type definition from "./definition";
+import type { TaskListResponseOutput } from "./definition";
+
+type Task = TaskListResponseOutput["tasks"][number];
+
+function statusPill(status: Task["status"]): JSX.Element {
+  return <TaskStatusPill status={status} />;
+}
+
+export function TaskListWidget(): JSX.Element {
+  const data = useWidgetValue<typeof definition.GET>();
+  const navigation = useWidgetNavigation();
+  const t = useWidgetTranslation<typeof definition.GET>();
+  const form = useWidgetForm<typeof definition.GET>();
+  const locale = useWidgetLocale();
+  const hours = useHoursLabel();
+  const onPick = usePickerCallback<{ id: string; title: string }>();
+  const scope = form?.watch("scope") ?? ProjectsScope.ALL;
+  const projectId = form?.watch("projectId");
+
+  const open = (task: Task): void => {
+    if (onPick) {
+      onPick({ id: task.id, title: task.title });
+      return;
+    }
+    void import("../[taskId]/get/definition").then((def) =>
+      navigation.push(def.default.GET, {
+        urlPathParams: { taskId: task.id },
+      }),
+    );
+  };
+  const create = (): void => {
+    void import("../create/definition").then((def) =>
+      navigation.push(def.default.POST, {
+        data: projectId ? { projectId } : undefined,
+      }),
+    );
+  };
+
+  const rows = (data?.tasks ?? []).map((task) => ({
+    id: task.id,
+    title: task.title,
+    subtitle: [task.projectName, task.assigneeName].filter(Boolean).join(" · "),
+    muted: task.status === ProjectTaskStatus.CANCELLED,
+    onOpen: (): void => open(task),
+    cells: {
+      title: task.title,
+      project: task.projectName,
+      assignee: task.assigneeName ?? "",
+      priority: t(task.priority),
+      deadline: task.deadline ? formatDocDate(task.deadline, locale) : "",
+      hours:
+        task.plannedHours === null
+          ? hours(task.loggedHours)
+          : t("widget.hoursOfBudget", {
+              logged: hours(task.loggedHours),
+              budget: hours(task.plannedHours),
+            }),
+      status: statusPill(task.status),
+    },
+  }));
+
+  return (
+    <ProjectsListShell
+      title={t("taskList.title")}
+      subtitle={
+        data
+          ? t("widget.count", {
+              shown: String(data.tasks.length),
+              total: String(data.total),
+            })
+          : undefined
+      }
+      createLabel={data?.canWrite && !onPick ? t("widget.newTask") : undefined}
+      onCreate={data?.canWrite && !onPick ? create : undefined}
+      search={form?.watch("search") ?? ""}
+      onSearch={(value) =>
+        form?.setValue("search", value, { shouldDirty: true })
+      }
+      filters={
+        <ProjectsFilterChips
+          values={ProjectsScopeDB}
+          current={scope}
+          label={(value) =>
+            value === ProjectsScope.MINE ? t("widget.myTasks") : t(value)
+          }
+          onSelect={(value) =>
+            form?.setValue("scope", value, { shouldDirty: true })
+          }
+        />
+      }
+      loaded={data !== undefined}
+      columns={[
+        { id: "title", label: t("fields.title.label") },
+        { id: "project", label: t("fields.projectId.label") },
+        { id: "assignee", label: t("fields.assigneeEmployeeId.label") },
+        { id: "priority", label: t("fields.priority.label") },
+        { id: "deadline", label: t("fields.deadline.label") },
+        { id: "hours", label: t("response.loggedHours"), numeric: true },
+        { id: "status", label: t("fields.taskStatus.label") },
+      ]}
+      rows={rows}
+      emptyTitle={t("widget.emptyTasks")}
+      emptyHint={t("widget.emptyTasksHint")}
+    />
+  );
+}
+
+/** "Fix login #ERP #urgent" -> title "Fix login", tags ["ERP", "urgent"]. */
+export function parseQuickTask(line: string): {
+  title: string;
+  tags: string[];
+} {
+  const tags: string[] = [];
+  const words = line.split(/\s+/u).filter((word) => {
+    if (/^#[\p{L}\p{N}_/-]+$/u.test(word)) {
+      tags.push(word.slice(1));
+      return false;
+    }
+    return true;
+  });
+  return { title: words.join(" ").trim(), tags };
+}
+
+/**
+ * Quick add above the board: type one line, press Enter. "#tag" words become
+ * tags; the task lands in the filtered project and status (else To do).
+ */
+function TaskQuickAdd({
+  projects,
+}: {
+  projects: ProjectListResponseOutput["projects"];
+}): JSX.Element | null {
+  const t = useWidgetTranslation<typeof definition.GET>();
+  const form = useWidgetForm<typeof definition.GET>();
+  const logger = useWidgetLogger();
+  const user = useWidgetUser();
+  const locale = useWidgetLocale();
+  const filterProject = form?.watch("projectId");
+  const filterStatus = form?.watch("status");
+  const filterTag = form?.watch("tag");
+  const [line, setLine] = useState("");
+  const [chosenProject, setChosenProject] = useState<string>();
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string>();
+  const projectId = filterProject ?? chosenProject ?? projects[0]?.id;
+  if (projects.length === 0 && !filterProject) {
+    return null;
+  }
+  const submit = async (): Promise<void> => {
+    const parsed = parseQuickTask(line);
+    if (!parsed.title || !projectId || saving) {
+      return;
+    }
+    setSaving(true);
+    setError(undefined);
+    const create = await import("../create/definition");
+    const response = await apiClient.mutate(
+      create.default.POST,
+      logger,
+      user,
+      {
+        projectId,
+        title: parsed.title,
+        status: filterStatus ?? ProjectTaskStatus.TODO,
+        tags: [...parsed.tags, ...(filterTag ? [filterTag] : [])],
+      },
+      undefined,
+      locale,
+    );
+    setSaving(false);
+    if (!response.success) {
+      setError(response.message);
+      return;
+    }
+    setLine("");
+    const list = await import("./definition");
+    await apiClient.refetchEndpointVariants(list.default.GET, logger);
+  };
+  const selected = projects.find((project) => project.id === projectId);
+  return (
+    <Div className="flex min-w-0 flex-col gap-1 px-3 pt-1 pb-3 @3xl/rw:px-4">
+      <Div className="flex min-w-0 flex-row flex-wrap items-center gap-2">
+        <Div className="min-w-[min(100%,16rem)] flex-1">
+          <Input
+            value={line}
+            onChangeText={setLine}
+            placeholder={t("widget.quickAddPlaceholder")}
+            aria-label={t("widget.quickAddPlaceholder")}
+            disabled={saving}
+            onKeyDown={(event) => {
+              if (event.key === "Enter") {
+                event.preventDefault();
+                void submit();
+              }
+            }}
+          />
+        </Div>
+        {!filterProject && projects.length > 1 && (
+          <Select
+            value={projectId}
+            onValueChange={(value: string) => setChosenProject(value)}
+          >
+            <SelectTrigger className="h-9 w-48 max-w-full">
+              <SelectValue placeholder={t("fields.projectId.label")}>
+                {selected?.name}
+              </SelectValue>
+            </SelectTrigger>
+            <SelectContent>
+              {projects.map((project) => (
+                <SelectItem
+                  key={project.id}
+                  value={project.id}
+                  label={project.name}
+                >
+                  {project.name}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        )}
+        <Button
+          type="button"
+          size="sm"
+          disabled={saving || !parseQuickTask(line).title}
+          onClick={() => void submit()}
+        >
+          <Plus className="size-4" aria-hidden="true" />
+          {t("widget.quickAdd")}
+        </Button>
+      </Div>
+      {error ? (
+        <Span role="alert" className="text-sm text-destructive">
+          {error}
+        </Span>
+      ) : (
+        <Span className="text-xs text-muted-foreground">
+          {t("widget.quickAddHint")}
+        </Span>
+      )}
+    </Div>
+  );
+}
+
+function useTaskProjects(
+  companyId: string | undefined,
+): ProjectListResponseOutput | undefined {
+  const logger = useWidgetLogger();
+  const user = useWidgetUser();
+  const projectOptions = useMemo(
+    () => ({
+      read: {
+        initialState: {
+          companyId,
+          status: ProjectStatus.ACTIVE,
+          scope: ProjectsScope.ALL,
+          page: 1,
+          pageSize: 200,
+        },
+        queryOptions: { enabled: Boolean(companyId) },
+      },
+    }),
+    [companyId],
+  );
+  return useEndpoint(projectList, projectOptions, logger, user).read?.data;
+}
+
+/** Board extras on the shared collection canvas. */
+export function TaskCollectionControls({
+  children,
+}: {
+  children: ReactNode;
+}): JSX.Element {
+  const interactive = useWidgetIsInteractive();
+  const navigation = useWidgetNavigation();
+  const t = useWidgetTranslation<typeof definition.GET>();
+  const locale = useWidgetLocale();
+  const form = useWidgetForm<typeof definition.GET>();
+  const data = useWidgetValue<typeof definition.GET>();
+  const companyId = interactive
+    ? (data?.selectedCompanyId ?? undefined)
+    : undefined;
+  const projectListData = useTaskProjects(companyId);
+  const projects =
+    projectListData?.selectedCompanyId === companyId
+      ? projectListData?.projects
+      : undefined;
+  const filterProject = form?.watch("projectId");
+  const taskProject =
+    filterProject ?? (projects?.length === 1 ? projects[0]?.id : undefined);
+
+  const firstProject =
+    !filterProject && data?.total === 0 && projects?.length === 0;
+  const createProject = (): void => {
+    void import("../../project/create/definition").then(
+      ({ default: endpoint }) =>
+        navigation.push(endpoint.POST, { data: { companyId } }),
+    );
+  };
+  const createTask = (): void => {
+    void import("../create/definition").then(({ default: endpoint }) =>
+      navigation.push(endpoint.POST, { data: { projectId: taskProject } }),
+    );
+  };
+  const createAction =
+    interactive && data?.canWrite ? (
+      <ControlPanelNewButton
+        locale={locale}
+        label={firstProject ? t("widget.newProject") : t("widget.newTask")}
+        onClick={firstProject ? createProject : createTask}
+      />
+    ) : undefined;
+  return (
+    <CollectionSlots
+      buttons={createAction}
+      header={
+        interactive &&
+        data?.canWrite &&
+        projects && <TaskQuickAdd projects={projects} />
+      }
+    >
+      {children}
+    </CollectionSlots>
+  );
+}

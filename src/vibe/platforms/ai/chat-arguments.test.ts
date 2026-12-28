@@ -1,0 +1,362 @@
+import { describe, expect, it } from "bun:test";
+
+import {
+  normalizeExecuteToolArgs,
+  renameToolFieldAliases,
+} from "../../agent/ai-stream/repository/loop/execute-tool-args";
+import { planImageCrop } from "../../agent/image-crop/plan";
+import type { ChatMediaFile } from "./chat-arguments";
+import {
+  chatMediaFieldTexts,
+  resolveChatMedia,
+  withChatMediaExamples,
+  withoutAbsentFiles,
+  withoutEmptyUnknownFields,
+} from "./chat-arguments";
+
+const THREAD = "3f0c1b52-7f0e-4a52-9b8e-0d6f5a3c2b11";
+const file = (name: string, mimeType: string): ChatMediaFile => ({
+  path: `/api/en-US/agent/chat/threads/files/${THREAD}/${name}`,
+  name,
+  mimeType,
+});
+const cat = file("cat.png", "image/png");
+const dog = file("dog.png", "image/png");
+const song = file("song.mp3", "audio/mpeg");
+const lists =
+  (...files: ChatMediaFile[]) =>
+  async (): Promise<ChatMediaFile[]> =>
+    files;
+const unread = async (): Promise<ChatMediaFile[]> => {
+  expect.unreachable("a complete call reads no file list");
+  return [];
+};
+
+describe("what a chat model reads about media fields", () => {
+  it("gives every media field one rule and no made-up file", () => {
+    for (const [tool, field] of [
+      ["generate_image", "inputMediaUrl"],
+      ["describe_image", "fileUrl"],
+      ["generate_video", "frameReferences"],
+    ] as const) {
+      const text = chatMediaFieldTexts(tool).get(field);
+      expect(text).toContain("Files in this chat");
+      expect(text).toContain("latest");
+    }
+    expect(chatMediaFieldTexts("web-search").size).toBe(0);
+    expect(
+      withChatMediaExamples("describe_image", {
+        inputs: { default: { fileUrl: "https://example.com/a.png", context: "x" } },
+        responses: { default: { imageUrl: "https://example.com/b.png" } },
+      }),
+    ).toEqual({ inputs: { default: { fileUrl: "latest", context: "x" } } });
+  });
+});
+
+describe("media a tool call left out or misnamed", () => {
+  it("asks the model to wait for dependent results and use an attachment directly", async () => {
+    const image = { ...cat, name: "amber-fox-0123456789abcdef01234567.jpg" };
+    const placeholder = "[path from first result]";
+    const pending = await resolveChatMedia("crop_image", { inputMediaUrl: placeholder }, lists(image));
+    expect(pending.input).toEqual({ inputMediaUrl: placeholder });
+    expect(pending.issues[0]?.message).toContain("A media argument takes a file that exists");
+    expect(pending.issues[0]?.message).toContain("Wait for each result");
+    expect(await resolveChatMedia("crop_image", { inputMediaUrl: image.name }, lists(image))).toEqual({
+      input: { inputMediaUrl: image.path },
+      issues: [],
+    });
+  });
+
+  it("accepts a chat media name as the Cortex save source", async () => {
+    const image = { ...cat, name: "amber-fox-0123456789abcdef01234567.jpg" };
+    for (const source of [image.name, `/uploads/${image.name}`]) {
+      expect(await resolveChatMedia("cortex-save-media", { source }, lists(image)))
+        .toEqual({ input: { source: image.path }, issues: [] });
+    }
+  });
+
+  it("takes the only file of the right type for a required source", async () => {
+    const { input, issues } = await resolveChatMedia(
+      "describe_image",
+      { context: "colours" },
+      lists(cat, song),
+    );
+    expect(input).toEqual({ context: "colours", fileUrl: cat.path });
+    expect(issues).toEqual([]);
+  });
+
+  it("lists the chat's files when several fit, and guesses none", async () => {
+    const sent = { context: "colours" };
+    const { input, issues } = await resolveChatMedia(
+      "describe_image",
+      sent,
+      lists(cat, dog, song),
+    );
+    expect(input).toBe(sent);
+    expect(issues).toHaveLength(1);
+    expect(issues[0]?.field).toBe("fileUrl");
+    expect(issues[0]?.message).toContain(cat.path);
+    expect(issues[0]?.message).toContain(dog.path);
+    expect(issues[0]?.message).not.toContain(song.path);
+  });
+
+  it("resolves a name one stored file carries", async () => {
+    const { input, issues } = await resolveChatMedia(
+      "generate_image",
+      { prompt: "add a hat", inputMediaUrl: "Dog.PNG" },
+      lists(cat, dog),
+    );
+    expect(input).toEqual({ prompt: "add a hat", inputMediaUrl: dog.path });
+    expect(issues).toEqual([]);
+  });
+
+  it("does not take a made-up label for the chat's only image", async () => {
+    const { issues } = await resolveChatMedia(
+      "generate_image",
+      { prompt: "add a hat", inputMediaUrl: "ImageUrl9" },
+      lists(cat),
+    );
+    expect(issues[0]?.message).toContain(cat.path);
+  });
+
+  it("finds a stored file behind a link that opens nothing here", async () => {
+    const { input } = await resolveChatMedia(
+      "generate_image",
+      { prompt: "add a hat", inputMediaUrl: "sandbox:/mnt/data/cat.png" },
+      lists(cat, dog),
+    );
+    expect(input).toEqual({ prompt: "add a hat", inputMediaUrl: cat.path });
+  });
+
+  it("answers a made-up example.com link with the chat's real picture", async () => {
+    const { issues } = await resolveChatMedia(
+      "generate_image",
+      {
+        prompt: "add a hat",
+        inputMediaUrl: "https://example.com/original-image.jpg",
+      },
+      lists(cat),
+    );
+    expect(issues[0]?.message).toContain(cat.path);
+    const none = await resolveChatMedia(
+      "describe_image",
+      { fileUrl: "https://files.example.com/photo.jpg" },
+      lists(),
+    );
+    expect(none.issues[0]?.message).toContain("This chat holds no image file");
+  });
+
+  it("never picks a track for a merge that names none", async () => {
+    const sent = { inputVideoUrl: "https://cdn.example.test/a.mp4" };
+    const result = await resolveChatMedia("mux_video_audio", sent, unread);
+    expect(result.input).toBe(sent);
+  });
+
+  it("says when the chat holds no such file", async () => {
+    const { issues } = await resolveChatMedia("describe_audio", {}, lists(cat));
+    expect(issues[0]?.message).toContain("This chat holds no audio file");
+  });
+
+  it("tells a new picture to drop a reference that does not exist", async () => {
+    // Prod 0XaqUIPL: the model was also told to change to an editing model.
+    const sent = { prompt: "a cat", inputMediaUrl: "the cat from before" };
+    const none = await resolveChatMedia("generate_image", sent, lists());
+    expect(none.issues[0]?.message).toContain("leave inputMediaUrl out");
+    expect(withoutAbsentFiles(sent, none.issues)).toEqual({ prompt: "a cat" });
+    // With a picture in the chat the reference is meant: the model rule stays.
+    const one = await resolveChatMedia("generate_image", sent, lists(cat));
+    expect(withoutAbsentFiles(sent, one.issues)).toBe(sent);
+  });
+
+  it("takes the link out of markdown, quotes, or padding", async () => {
+    for (const [sent, link] of [
+      [
+        "[image](https://cdn.example.test/cat.png?a=1)",
+        "https://cdn.example.test/cat.png?a=1",
+      ],
+      [` ${cat.path} `, cat.path],
+      [`\`${cat.path}\``, cat.path],
+      [`<${cat.path}>`, cat.path],
+      [`"${cat.path}"`, cat.path],
+    ]) {
+      const { input, issues } = await resolveChatMedia(
+        "describe_image",
+        { fileUrl: sent ?? "" },
+        unread,
+      );
+      expect(input).toEqual({ fileUrl: link });
+      expect(issues).toEqual([]);
+    }
+  });
+
+  it("leaves a new image and a complete call alone", async () => {
+    const drawn = { prompt: "a cat" };
+    expect(
+      (await resolveChatMedia("generate_image", drawn, unread)).input,
+    ).toBe(drawn);
+    const linked = { fileUrl: "https://cdn.example.test/cat.png" };
+    expect(
+      (await resolveChatMedia("describe_image", linked, unread)).input,
+    ).toBe(linked);
+  });
+
+  it("resolves frame references one by one", async () => {
+    const { input, issues } = await resolveChatMedia(
+      "generate_video",
+      {
+        prompt: "run",
+        frameReferences: [
+          { url: "cat.png", role: "first" },
+          { url: "made-up.png", role: "last" },
+        ],
+      },
+      lists(cat, dog),
+    );
+    expect(input).toEqual({
+      prompt: "run",
+      frameReferences: [
+        { url: cat.path, role: "first" },
+        { url: "made-up.png", role: "last" },
+      ],
+    });
+    expect(issues[0]?.field).toBe("frameReferences");
+    // Prod EhLzeJ_j: a start frame made up in a chat without any picture.
+    const none = await resolveChatMedia(
+      "generate_video",
+      {
+        prompt: "run",
+        frameReferences: [
+          { url: "https://example.com/start.jpg", role: "first" },
+        ],
+      },
+      lists(),
+    );
+    expect(none.issues[0]?.message).toContain("leave frameReferences out");
+  });
+});
+
+describe("fields with one reading", () => {
+  it("treats crop width and height aliases as the box when they are the only dimensions", () => {
+    const args = { inputMediaUrl: "amber-fox-0123456789abcdef01234567.jpg", x: 16, y: 16, width: 320, height: 240 };
+    const expected = { inputMediaUrl: "amber-fox-0123456789abcdef01234567.jpg", x: 16, y: 16, cropWidth: 320, cropHeight: 240 };
+    expect(renameToolFieldAliases("crop_image", Object.keys(expected), args)).toEqual(expected);
+    expect(normalizeExecuteToolArgs({ toolName: "crop_image", input: args })).toEqual({
+      toolName: "crop_image", input: expected,
+    });
+    const withCropSize = { ...args, cropHeight: 200 };
+    const withTargetSize = { ...args, targetWidth: 240 };
+    expect(renameToolFieldAliases("crop_image", null, withCropSize)).toBe(withCropSize);
+    expect(renameToolFieldAliases("crop_image", null, withTargetSize)).toBe(withTargetSize);
+    expect(renameToolFieldAliases("other_image_tool", null, args)).toBe(args);
+  });
+
+  it("keeps the crop box within the actual source dimensions", () => {
+    const source = { width: 480, height: 288 };
+    const options = { x: 16, y: 16, ratio: null, fit: "crop" } as const;
+    expect(
+      planImageCrop(source, { ...options, cropWidth: 320, cropHeight: 240 }),
+    ).toMatchObject({ ok: true, width: 320, height: 240 });
+    expect(
+      planImageCrop(source, { ...options, cropWidth: 480, cropHeight: 480 }),
+    ).toEqual({ ok: false, reason: "boxOutside" });
+  });
+
+  it("keeps the start of a preview that is too long to store", () => {
+    const { description } = renameToolFieldAliases("rename-thread", null, {
+      title: "Trip",
+      description: "a".repeat(1200),
+    });
+    expect(description).toBe(`${"a".repeat(999)}…`);
+  });
+
+  it("drops a count and an order from the complete model list", () => {
+    expect(
+      renameToolFieldAliases("models", null, {
+        limit: 15,
+        sortBy: "price",
+        modelType: "image",
+      }),
+    ).toEqual({ modelType: "image" });
+  });
+
+  it("reads days and limit of the credit history", () => {
+    const from = new Date(Date.now() - 30 * 86_400_000)
+      .toISOString()
+      .slice(0, 10);
+    expect(
+      renameToolFieldAliases("credits-history", null, { days: 30, limit: 200 }),
+    ).toEqual({ from, paginationInfo: { limit: 200 } });
+    const both = { days: 30, from: "2026-12-01" };
+    expect(renameToolFieldAliases("credits-history", null, both)).toEqual(both);
+  });
+
+  it("keeps an audio format the tool cannot write", () => {
+    expect(
+      renameToolFieldAliases("concat_audio", null, { format: "mp3" }),
+    ).toEqual({});
+    expect(
+      renameToolFieldAliases("concat_audio", null, { format: "wav" }),
+    ).toEqual({ format: "wav" });
+  });
+
+  it("unwraps a run_code call sent as its own arguments", () => {
+    expect(
+      normalizeExecuteToolArgs({
+        toolName: "run_code",
+        arguments: { id: "a", input: { code: "print(1)" } },
+      }),
+    ).toEqual({ toolName: "run_code", input: { code: "print(1)" } });
+  });
+
+  it("drops an outer field only when input repeats it exactly", () => {
+    const input = { skill: "thea", prompt: "hi" };
+    expect(
+      normalizeExecuteToolArgs({ toolName: "ai-run", skill: "thea", input }),
+    ).toEqual({ toolName: "ai-run", input });
+    const conflict = { toolName: "ai-run", skill: "other", input };
+    expect(normalizeExecuteToolArgs(conflict)).toEqual(conflict);
+  });
+
+  it("drops a field the tool does not have only when it is empty", () => {
+    const known = (): string[] => ["toolName", "query", "category"];
+    for (const [sent, kept] of [
+      [
+        { toolName: "generate_image", input: {} },
+        { toolName: "generate_image" },
+      ],
+      [{ query: "image", "query>": null }, { query: "image" }],
+    ]) {
+      expect(withoutEmptyUnknownFields(known, sent ?? null)).toEqual(
+        kept ?? null,
+      );
+    }
+    // Own empty fields, limits and real values are the tool's to judge.
+    for (const sent of [
+      { query: null, category: {} },
+      { query: "image", availableTools: [] },
+      { query: "image", note: "" },
+      { toolName: "describe_image", input: { fileUrl: "a.png" } },
+    ]) {
+      expect(withoutEmptyUnknownFields(known, sent)).toBe(sent);
+    }
+  });
+});
+
+describe("joining files", () => {
+  it("names the chat's files when a call sends too few", async () => {
+    for (const sent of [{}, { imageUrls: [] }, { imageUrls: [cat.path] }]) {
+      const { issues } = await resolveChatMedia("concat_image", sent, lists(cat, dog));
+      expect(issues[0]?.field).toBe("imageUrls");
+      expect(issues[0]?.message).toContain("joins two or more files");
+      expect(issues[0]?.message).toContain(dog.name);
+    }
+    const one = await resolveChatMedia("concat_image", {}, lists(cat));
+    expect(one.issues[0]?.message).toContain("ask the user for another");
+  });
+
+  it("lets a video join start from one clip", async () => {
+    const clip = file("clip.mp4", "video/mp4");
+    const { issues } = await resolveChatMedia("concat_video", { videoUrls: [clip.path] }, lists(clip));
+    expect(issues).toEqual([]);
+  });
+});

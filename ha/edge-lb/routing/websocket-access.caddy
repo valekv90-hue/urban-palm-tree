@@ -1,0 +1,40 @@
+# Import at the public site's top level. Ordinary access logging only keeps
+# 5xx. Keep completed upgrades and rejected or abandoned handshakes with the
+# same browser ID. The routing phase carries the decision without logging
+# the request URL or upstream address.
+log unbottled_websocket {
+	no_hostname
+	format filter {
+		wrap json
+		fields {
+			request delete
+			resp_headers delete
+			user_id delete
+			upstream delete
+		}
+	}
+}
+@browser_ws_trace {
+	path /ws /ws/events
+	vars_regexp browser_ws_trace {http.request.uri.query.requestId} ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$
+}
+log_name @browser_ws_trace unbottled_websocket
+log_append @browser_ws_trace ws_request_id {re.browser_ws_trace.0}
+log_append @browser_ws_trace ws_http_protocol {http.request.proto}
+# Join a header-only TCP teardown capture without keeping the address in the
+# access log. On multiplexed protocols the port identifies the connection.
+log_append @browser_ws_trace ws_transport_peer_port {http.request.remote.port}
+# An extended CONNECT can open a WebSocket with HTTP 200.
+@ws_connect {
+	path /ws
+	method CONNECT
+}
+log_append @ws_connect ws_connect true
+# A page without a connection asks every few seconds whether the hub answers
+# (src/vibe/realtime/client/line-check.ts). While the hub is down each of
+# these is a 5xx, and one line per page and check would bury the outage.
+@line_check {
+	path /ws/events
+	query streamId=line-check
+}
+log_skip @line_check

@@ -1,0 +1,36 @@
+# The origin checks admission again before dispatch. When moving a write away
+# from a shed origin, callers use strict readiness here as well: /_ha/admit
+# can fail open when the companion does not answer.
+reverse_proxy {args[0]} {
+	method GET
+	rewrite {args[2]}?
+	header_up -*
+	# Names whose request this check serves: it ends when the visitor leaves.
+	header_up X-Vibe-Edge-Request-Id {http.request.header.X-Vibe-Edge-Request-Id}
+	header_up X-HA-Admission-Selection 1
+	transport http {
+		dial_timeout 500ms
+		response_header_timeout 2s
+	}
+	@shed {
+		header X-HA-Shed host-cpu-steal
+		header X-HA-Shed prefer-peer
+		status 200
+	}
+	handle_response @shed {
+		vars edge_shed_lane {args[0]}
+	}
+	@admitted status 200
+	handle_response @admitted {
+		# The original request leaves here: never select for it again.
+		vars edge_selection_pending 0
+		import /data/ha-routing/attempt.caddy {args[0]} {args[1]}
+	}
+	handle_response {
+		vars edge_admission_rejected {rp.status_code}
+		# The next probe's lane is the last one (attempt.caddy header).
+		vars edge_last_lane 1
+		vars edge_fresh_readiness {rp.header.X-Ha-Readiness}
+		vars edge_fresh_readiness_detail {rp.header.X-Ha-Readiness-Detail}
+	}
+}
