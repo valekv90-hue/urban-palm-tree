@@ -1,0 +1,85 @@
+/**
+ * Newsletter Status Repository
+ * Handles newsletter subscription status checks
+ */
+
+import "server-only";
+
+import { eq } from "drizzle-orm";
+import type { ResponseType } from "next-vibe/core/route/response.schema";
+import {
+  ErrorResponseTypes,
+  fail,
+  success,
+} from "next-vibe/core/route/response.schema";
+import { parseError } from "next-vibe/core/utils/parse-error";
+import type { EndpointLogger } from "next-vibe/logger/types";
+
+import { db } from "../../vibe/database";
+import { newsletterSubscriptions } from "../db";
+import { NewsletterSubscriptionStatus } from "../enum";
+import type {
+  StatusGetRequestOutput,
+  StatusGetResponseOutput,
+} from "./definition";
+import type { NewsletterStatusT } from "./i18n";
+
+export class NewsletterStatusRepository {
+  static async getStatus(
+    data: StatusGetRequestOutput,
+    t: NewsletterStatusT,
+    logger: EndpointLogger,
+  ): Promise<ResponseType<StatusGetResponseOutput>> {
+    try {
+      logger.debug("Getting newsletter subscription status", {
+        email: data.email,
+      });
+
+      const [subscription] = await db
+        .select()
+        .from(newsletterSubscriptions)
+        .where(eq(newsletterSubscriptions.email, data.email))
+        .limit(1);
+
+      if (!subscription) {
+        logger.debug("No subscription found for email", {
+          email: data.email,
+        });
+        return success({
+          subscribed: false,
+          status: NewsletterSubscriptionStatus.UNSUBSCRIBED,
+        });
+      }
+
+      const isSubscribed =
+        subscription.status === NewsletterSubscriptionStatus.SUBSCRIBED;
+
+      logger.debug(
+        isSubscribed
+          ? "User is subscribed to newsletter"
+          : "User is unsubscribed from newsletter",
+        {
+          email: data.email,
+          status: subscription.status,
+          subscriptionId: subscription.id,
+        },
+      );
+
+      return success({
+        subscribed: isSubscribed,
+        status: subscription.status,
+      });
+    } catch (error) {
+      const parsedError = parseError(error);
+      logger.error("Failed to get newsletter status", {
+        error: parsedError.message,
+        email: data.email,
+      });
+
+      return fail({
+        message: t("errors.internal.detail", { error: parsedError.message }),
+        errorType: ErrorResponseTypes.INTERNAL_ERROR,
+      });
+    }
+  }
+}

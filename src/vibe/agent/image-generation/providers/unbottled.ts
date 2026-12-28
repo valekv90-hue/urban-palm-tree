@@ -1,0 +1,85 @@
+import "server-only";
+
+import type { ToolExecutionContext } from "next-vibe/core/execution-context";
+import type { CountryLanguage } from "next-vibe/core/i18n/core/config";
+import type { ResponseType } from "next-vibe/core/route/response.schema";
+import { runEndpointAsSystemProvider } from "next-vibe/execute-tool/repository/run-endpoint-remote";
+import type { JwtPayloadType } from "next-vibe/identity/auth/types";
+import type { EndpointLogger } from "next-vibe/logger/types";
+import type { Platform } from "next-vibe/platforms/platforms";
+
+import { STANDARD_MARKUP_PERCENTAGE } from "@/products/constants";
+
+import {
+  checkMediaBalance,
+  deductMediaCredits,
+} from "../../shared/media-generation";
+import definitions, {
+  type ImageGenerationPostRequestOutput,
+} from "../definition";
+
+export async function generateImageWithUnbottled(params: {
+  input: ImageGenerationPostRequestOutput;
+  user: JwtPayloadType;
+  logger: EndpointLogger;
+  locale: CountryLanguage;
+  featureLabel: string;
+  /** Caller's tool-execution context — the fixture chain rides it into the provider dispatch. */
+  toolExecutionContext: ToolExecutionContext;
+  platform: Platform;
+}): Promise<ResponseType<{ imageUrl: string; creditCost: number }>> {
+  const {
+    input,
+    user,
+    logger,
+    locale,
+    featureLabel,
+    toolExecutionContext,
+    platform,
+  } = params;
+
+  const remoteResult = await runEndpointAsSystemProvider({
+    definition: definitions.POST,
+    input,
+    user,
+    locale,
+    logger,
+    toolExecutionContext,
+    platform,
+  });
+
+  if (!remoteResult.success) {
+    return remoteResult;
+  }
+
+  const remoteCreditCost = remoteResult.data.creditCost ?? 0;
+  const creditCost =
+    Math.round(remoteCreditCost * (1 + STANDARD_MARKUP_PERCENTAGE) * 10) / 10;
+
+  const balanceCheck = await checkMediaBalance(
+    user,
+    creditCost,
+    locale,
+    logger,
+  );
+  if (!balanceCheck.success) {
+    return balanceCheck;
+  }
+
+  const deductResult = await deductMediaCredits(
+    user,
+    creditCost,
+    featureLabel,
+    locale,
+    logger,
+    balanceCheck.data.tCredits,
+  );
+  if (!deductResult.success) {
+    return deductResult;
+  }
+
+  return {
+    success: true,
+    data: { imageUrl: remoteResult.data.imageUrl, creditCost },
+  };
+}

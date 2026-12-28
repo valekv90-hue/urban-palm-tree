@@ -1,0 +1,276 @@
+/**
+ * Models List Repository
+ * Reads model definitions (static, no DB) and applies search + filter.
+ */
+
+import type { CountryLanguage } from "next-vibe/core/i18n/core/config";
+import type { ResponseType } from "next-vibe/core/route/response.schema";
+import { success } from "next-vibe/core/route/response.schema";
+import type { JwtPayloadType } from "next-vibe/identity/auth/types";
+import { UserPermissionRole } from "next-vibe/identity/roles/enum";
+import type { EndpointLogger } from "next-vibe/logger/types";
+
+import { chatModelOptions } from "../../ai-stream/models";
+import { scopedTranslation as chatScopedTranslation } from "../../chat/i18n";
+import { imageGenModelOptions } from "../../image-generation/models";
+import { musicGenModelOptions } from "../../music-generation/models";
+import { IntelligenceLevelDB } from "../../skills/enum";
+import { sttModelOptions } from "../../speech-to-text/models";
+import { ttsModelOptions } from "../../text-to-speech/models";
+import {
+  videoGenModelDefinitions,
+  videoGenModelOptions,
+} from "../../video-generation/models";
+import { allModelDefinitions } from "../all-models";
+import { ModelUtility } from "../enum";
+import type { AnyModelOption, ModelDefinition } from "../models";
+import { getModelPrice } from "../models";
+import { modelProviders } from "../models";
+import type { ModelListGetResponseOutput, ModelListItem } from "./definition";
+
+// Flat list of all model options across all roles
+const allModelOptions: AnyModelOption[] = [
+  ...chatModelOptions,
+  ...imageGenModelOptions,
+  ...musicGenModelOptions,
+  ...videoGenModelOptions,
+  ...ttsModelOptions,
+  ...sttModelOptions,
+];
+
+// Lookup map: model name → richest video capabilities (aggregated across all providers)
+interface VideoCapabilities {
+  supportedDurations?: readonly string[];
+  supportedAspectRatios?: readonly string[];
+  supportedResolutions?: readonly string[];
+  supportedFrameImages?: readonly string[];
+  generateAudio?: boolean;
+  supportedSizes?: readonly string[];
+  allowedPassthroughParameters?: readonly string[];
+}
+const videoCapabilitiesByName = new Map<string, VideoCapabilities>();
+for (const def of Object.values(videoGenModelDefinitions)) {
+  const caps: VideoCapabilities = {};
+  for (const p of def.providers) {
+    if (!("creditCostPerSecond" in p)) {
+      continue;
+    }
+    const vp = p as VideoCapabilities;
+    caps.supportedDurations ??= vp.supportedDurations;
+    caps.supportedAspectRatios ??= vp.supportedAspectRatios;
+    caps.supportedResolutions ??= vp.supportedResolutions;
+    caps.supportedFrameImages ??= vp.supportedFrameImages;
+    caps.generateAudio ??= vp.generateAudio;
+    caps.supportedSizes ??= vp.supportedSizes;
+    caps.allowedPassthroughParameters ??= vp.allowedPassthroughParameters;
+  }
+  videoCapabilitiesByName.set(def.name, caps);
+}
+
+// ── Helpers ───────────────────────────────────────────────────────────────────
+
+function getModelType(def: ModelDefinition): string {
+  if (def.outputs.includes("image")) {
+    return "image";
+  }
+  if (def.outputs.includes("video")) {
+    return "video";
+  }
+  if (def.outputs.includes("audio") || def.inputs.includes("audio")) {
+    return "audio";
+  }
+  return "text";
+}
+
+function getProviderDisplayName(def: ModelDefinition): string {
+  const providerConfig = modelProviders[def.by];
+  return providerConfig?.name ?? def.by;
+}
+
+/** Extract human-readable label from a translation key, e.g. "enums.intelligence.quick" → "quick" */
+function keyToLabel(key: string): string {
+  const parts = key.split(".");
+  return parts[parts.length - 1] ?? key;
+}
+
+function mapDefinitionToItem(
+  def: ModelDefinition,
+  isAdmin: boolean,
+  t: ReturnType<typeof chatScopedTranslation.scopedT>["t"],
+): ModelListItem {
+  const visibleOptions = allModelOptions.filter((opt: AnyModelOption) => {
+    if (opt.name !== def.name) {
+      return false;
+    }
+    if (!isAdmin && opt.adminOnly) {
+      return false;
+    }
+    return true;
+  });
+
+  const priceOption = visibleOptions[0] ?? null;
+  const price = priceOption ? getModelPrice(priceOption) : 0;
+
+  const videoCaps = videoCapabilitiesByName.get(def.name);
+
+  return {
+    id: visibleOptions[0]?.id ?? def.name,
+    name: def.name,
+    provider: getProviderDisplayName(def),
+    type: getModelType(def),
+    description: t(def.description as Parameters<typeof t>[0]),
+    contextWindow: def.contextWindow ?? null,
+    parameterCount: def.parameterCount ?? null,
+    intelligence: keyToLabel(def.intelligence),
+    content: keyToLabel(def.content),
+    price,
+    supportsTools: def.supportsTools,
+    utilities: def.utilities.map(keyToLabel),
+    inputs: def.inputs,
+    outputs: def.outputs,
+    supportedDurations: videoCaps?.supportedDurations
+      ? [...videoCaps.supportedDurations]
+      : null,
+    supportedAspectRatios: videoCaps?.supportedAspectRatios
+      ? [...videoCaps.supportedAspectRatios]
+      : null,
+    supportedResolutions: videoCaps?.supportedResolutions
+      ? [...videoCaps.supportedResolutions]
+      : null,
+    supportedFrameImages: videoCaps?.supportedFrameImages
+      ? [...videoCaps.supportedFrameImages]
+      : null,
+    generateAudio: videoCaps?.generateAudio ?? null,
+    supportedSizes: videoCaps?.supportedSizes
+      ? [...videoCaps.supportedSizes]
+      : null,
+    allowedPassthroughParameters: videoCaps?.allowedPassthroughParameters
+      ? [...videoCaps.allowedPassthroughParameters]
+      : null,
+  };
+}
+
+// ── Filtering ─────────────────────────────────────────────────────────────────
+
+function applyFilters(
+  defs: ModelDefinition[],
+  params: {
+    query?: string;
+    modelType?: string;
+    contentLevel?: string;
+    intelligence?: string;
+  },
+  isAdmin: boolean,
+): ModelDefinition[] {
+  return defs.filter((def) => {
+    // Never show legacy models
+    if (def.utilities.includes(ModelUtility.LEGACY)) {
+      return false;
+    }
+
+    if (!isAdmin) {
+      const hasPublicProvider = def.providers.some((p) => !p.adminOnly);
+      if (!hasPublicProvider) {
+        return false;
+      }
+    }
+
+    if (params.modelType) {
+      if (getModelType(def) !== params.modelType) {
+        return false;
+      }
+    }
+
+    if (params.contentLevel) {
+      if (def.content !== params.contentLevel) {
+        return false;
+      }
+    }
+
+    if (params.intelligence) {
+      const order = IntelligenceLevelDB;
+      const minIdx = order.indexOf(
+        params.intelligence as (typeof order)[number],
+      );
+      const defIdx = order.indexOf(def.intelligence as (typeof order)[number]);
+      if (minIdx !== -1 && defIdx !== -1 && defIdx < minIdx) {
+        return false;
+      }
+    }
+
+    if (params.query) {
+      const q = params.query.toLowerCase();
+      const providerName = getProviderDisplayName(def).toLowerCase();
+      const matchName = def.name.toLowerCase().includes(q);
+      const matchProvider = providerName.includes(q);
+      const matchType = getModelType(def).includes(q);
+      const matchUtilities = def.utilities.some((u) =>
+        u.toLowerCase().includes(q),
+      );
+      const matchContent = def.content.toLowerCase().includes(q);
+      const matchIntelligence = def.intelligence.toLowerCase().includes(q);
+      if (
+        !matchName &&
+        !matchProvider &&
+        !matchType &&
+        !matchUtilities &&
+        !matchContent &&
+        !matchIntelligence
+      ) {
+        return false;
+      }
+    }
+
+    return true;
+  });
+}
+
+// ── Public interface ──────────────────────────────────────────────────────────
+
+export const ModelsListRepository = {
+  async getModels(
+    data: {
+      query?: string;
+      modelType: string;
+      contentLevel?: string;
+      intelligence?: string;
+    },
+    user: JwtPayloadType,
+    logger: EndpointLogger,
+    locale: CountryLanguage,
+  ): Promise<ResponseType<ModelListGetResponseOutput>> {
+    logger.debug("ModelsListRepository.getModels", { ...data, locale });
+
+    const isAdmin =
+      !user.isPublic && user.roles.includes(UserPermissionRole.ADMIN);
+
+    const filtered = applyFilters(
+      allModelDefinitions,
+      {
+        query: data.query,
+        modelType: data.modelType,
+        contentLevel: data.contentLevel,
+        intelligence: data.intelligence,
+      },
+      isAdmin,
+    );
+
+    const totalCount = allModelDefinitions.filter((def) => {
+      if (def.utilities.includes(ModelUtility.LEGACY)) {
+        return false;
+      }
+      if (!isAdmin) {
+        return def.providers.some((p) => !p.adminOnly);
+      }
+      return true;
+    }).length;
+
+    const { t } = chatScopedTranslation.scopedT(locale);
+    const models = filtered.map((def) => mapDefinitionToItem(def, isAdmin, t));
+
+    return success({
+      models,
+      totalCount,
+    });
+  },
+};

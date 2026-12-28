@@ -1,0 +1,459 @@
+/**
+ * Chat Settings Repository Client
+ * Handles localStorage operations for chat settings
+ * Used for non-authenticated users
+ */
+
+import type { CountryLanguage } from "next-vibe/core/i18n/core/config";
+import type { ResponseType } from "next-vibe/core/route/response.schema";
+import { success } from "next-vibe/core/route/response.schema";
+import type { JwtPayloadType } from "next-vibe/identity/auth/types";
+import type { EndpointLogger } from "next-vibe/logger/types";
+import { storage } from "next-vibe/ui/lib/storage";
+
+import { DEFAULT_CHAT_MODEL_SELECTION } from "../../ai-stream/constants";
+import { type ChatModelId, getBestChatModel } from "../../ai-stream/models";
+import type { AgentEnvAvailability } from "../../env-availability";
+import { ViewMode } from "../enum";
+import type {
+  ChatSettingsGetResponseOutput,
+  ChatSettingsUpdateRequestOutput,
+} from "./definition";
+import {
+  AUTOPILOT_DEFAULT_SCHEDULE,
+  DREAM_DEFAULT_SCHEDULE,
+  MAMA_DEFAULT_SCHEDULE,
+} from "./pulse/constants";
+
+/**
+ * Storage key for chat settings
+ */
+const STORAGE_KEY = "chat-settings-v5";
+
+/**
+ * Chat Settings Repository Client
+ * Static class for client-side settings management
+ */
+export class ChatSettingsRepositoryClient {
+  /**
+   * Get settings (mirrors server getSettings)
+   */
+  static async getSettings(
+    logger: EndpointLogger,
+    user: JwtPayloadType,
+    availability: AgentEnvAvailability,
+  ): Promise<ResponseType<ChatSettingsGetResponseOutput>> {
+    try {
+      const settings = await this.loadLocalSettings(user, availability);
+      logger.debug("Loaded settings from localStorage");
+      return success(settings);
+    } catch (error) {
+      logger.error(
+        "Failed to load settings",
+        error instanceof Error ? error : new Error(String(error)),
+      );
+      return success(this.getDefaults(user, availability));
+    }
+  }
+
+  /**
+   * Update settings (mirrors server updateSettings)
+   */
+  static async updateSettings(
+    data: ChatSettingsUpdateRequestOutput,
+    logger: EndpointLogger,
+    user: JwtPayloadType,
+    availability: AgentEnvAvailability,
+  ): Promise<ResponseType<never>> {
+    try {
+      await this.updateLocalSettings(data, user, availability);
+      return success();
+    } catch (error) {
+      logger.error(
+        "Failed to update settings",
+        error instanceof Error ? error : new Error(String(error)),
+      );
+      return success();
+    }
+  }
+
+  /**
+   * Get default values - shared between client and server
+   * Resolves selectedModel through DEFAULT_CHAT_MODEL_SELECTION with env filtering
+   */
+  static getDefaults(
+    user: JwtPayloadType,
+    availability: AgentEnvAvailability,
+  ): ChatSettingsGetResponseOutput {
+    const bestModel = getBestChatModel(
+      DEFAULT_CHAT_MODEL_SELECTION,
+      user,
+      availability,
+    );
+    return {
+      selectedModel: bestModel?.id ?? null,
+      selectedSkill: "thea",
+      activeFavoriteId: null,
+      ttsAutoplay: false,
+      viewMode: ViewMode.LINEAR,
+      searchProvider: null,
+      codingAgent: null,
+      dreamerEnabled: false,
+      dreamerFavoriteId: null,
+      dreamerSchedule: DREAM_DEFAULT_SCHEDULE,
+      dreamerPrompt: null,
+      autopilotEnabled: false,
+      autopilotFavoriteId: null,
+      autopilotSchedule: AUTOPILOT_DEFAULT_SCHEDULE,
+      autopilotPrompt: null,
+      mamaEnabled: false,
+      mamaSchedule: MAMA_DEFAULT_SCHEDULE,
+      mamaPrompt: null,
+      webPinnedTools: null,
+      dreamerSubFolderId: null,
+      dreamerThreadCount: 0,
+      autopilotSubFolderId: null,
+      autopilotThreadCount: 0,
+      dreamerTaskId: null,
+      autopilotTaskId: null,
+    };
+  }
+
+  /**
+   * Load settings from localStorage - merges stored overrides with defaults
+   */
+  static async loadLocalSettings(
+    user: JwtPayloadType,
+    availability: AgentEnvAvailability,
+  ): Promise<ChatSettingsGetResponseOutput> {
+    if (typeof window === "undefined") {
+      return this.getDefaults(user, availability);
+    }
+
+    const stored = await storage.getItem(STORAGE_KEY);
+    if (!stored) {
+      return this.getDefaults(user, availability);
+    }
+
+    try {
+      const overrides = JSON.parse(stored) as ChatSettingsGetResponseOutput;
+      const defaults = this.getDefaults(user, availability);
+
+      // Merge overrides with defaults
+      // Use 'in' check for nullable fields to distinguish "explicitly set to null" from "not set"
+      return {
+        selectedModel: overrides.selectedModel ?? defaults.selectedModel,
+        selectedSkill: overrides.selectedSkill ?? defaults.selectedSkill,
+        activeFavoriteId:
+          "activeFavoriteId" in overrides
+            ? overrides.activeFavoriteId
+            : defaults.activeFavoriteId,
+        ttsAutoplay: overrides.ttsAutoplay ?? defaults.ttsAutoplay,
+        viewMode: overrides.viewMode ?? defaults.viewMode,
+        searchProvider:
+          "searchProvider" in overrides
+            ? overrides.searchProvider
+            : defaults.searchProvider,
+        codingAgent:
+          "codingAgent" in overrides
+            ? overrides.codingAgent
+            : defaults.codingAgent,
+        dreamerEnabled: overrides.dreamerEnabled ?? defaults.dreamerEnabled,
+        dreamerFavoriteId:
+          "dreamerFavoriteId" in overrides
+            ? overrides.dreamerFavoriteId
+            : defaults.dreamerFavoriteId,
+        dreamerSchedule: overrides.dreamerSchedule ?? defaults.dreamerSchedule,
+        dreamerPrompt:
+          "dreamerPrompt" in overrides
+            ? overrides.dreamerPrompt
+            : defaults.dreamerPrompt,
+        autopilotEnabled:
+          overrides.autopilotEnabled ?? defaults.autopilotEnabled,
+        autopilotFavoriteId:
+          "autopilotFavoriteId" in overrides
+            ? overrides.autopilotFavoriteId
+            : defaults.autopilotFavoriteId,
+        autopilotSchedule:
+          overrides.autopilotSchedule ?? defaults.autopilotSchedule,
+        autopilotPrompt:
+          "autopilotPrompt" in overrides
+            ? overrides.autopilotPrompt
+            : defaults.autopilotPrompt,
+        mamaEnabled: overrides.mamaEnabled ?? defaults.mamaEnabled,
+        mamaSchedule: overrides.mamaSchedule ?? defaults.mamaSchedule,
+        mamaPrompt:
+          "mamaPrompt" in overrides
+            ? overrides.mamaPrompt
+            : defaults.mamaPrompt,
+        webPinnedTools:
+          "webPinnedTools" in overrides
+            ? overrides.webPinnedTools
+            : defaults.webPinnedTools,
+        // These are server-computed, never persisted in localStorage
+        dreamerSubFolderId: null,
+        dreamerThreadCount: 0,
+        autopilotSubFolderId: null,
+        autopilotThreadCount: 0,
+        dreamerTaskId: null,
+        autopilotTaskId: null,
+      };
+    } catch {
+      return this.getDefaults(user, availability);
+    }
+  }
+
+  /**
+   * Save settings to localStorage - only stores values different from defaults
+   */
+  static async saveLocalSettings(
+    settings: ChatSettingsGetResponseOutput,
+    user: JwtPayloadType,
+    availability: AgentEnvAvailability,
+  ): Promise<void> {
+    if (typeof window === "undefined") {
+      return;
+    }
+
+    const defaults = this.getDefaults(user, availability);
+    const overrides: Partial<ChatSettingsGetResponseOutput> = {};
+
+    // Only store values that differ from defaults
+    if (settings.selectedModel !== defaults.selectedModel) {
+      overrides.selectedModel = settings.selectedModel;
+    }
+    if (settings.selectedSkill !== defaults.selectedSkill) {
+      overrides.selectedSkill = settings.selectedSkill;
+    }
+    if (settings.activeFavoriteId !== defaults.activeFavoriteId) {
+      overrides.activeFavoriteId = settings.activeFavoriteId;
+    }
+    if (settings.ttsAutoplay !== defaults.ttsAutoplay) {
+      overrides.ttsAutoplay = settings.ttsAutoplay;
+    }
+    if (settings.viewMode !== defaults.viewMode) {
+      overrides.viewMode = settings.viewMode;
+    }
+    if (settings.searchProvider !== defaults.searchProvider) {
+      overrides.searchProvider = settings.searchProvider;
+    }
+    if (settings.codingAgent !== defaults.codingAgent) {
+      overrides.codingAgent = settings.codingAgent;
+    }
+    if (settings.dreamerEnabled !== defaults.dreamerEnabled) {
+      overrides.dreamerEnabled = settings.dreamerEnabled;
+    }
+    if (settings.dreamerFavoriteId !== defaults.dreamerFavoriteId) {
+      overrides.dreamerFavoriteId = settings.dreamerFavoriteId;
+    }
+    if (settings.dreamerSchedule !== defaults.dreamerSchedule) {
+      overrides.dreamerSchedule = settings.dreamerSchedule;
+    }
+    if (settings.dreamerPrompt !== defaults.dreamerPrompt) {
+      overrides.dreamerPrompt = settings.dreamerPrompt;
+    }
+    if (settings.autopilotEnabled !== defaults.autopilotEnabled) {
+      overrides.autopilotEnabled = settings.autopilotEnabled;
+    }
+    if (settings.autopilotFavoriteId !== defaults.autopilotFavoriteId) {
+      overrides.autopilotFavoriteId = settings.autopilotFavoriteId;
+    }
+    if (settings.autopilotSchedule !== defaults.autopilotSchedule) {
+      overrides.autopilotSchedule = settings.autopilotSchedule;
+    }
+    if (settings.autopilotPrompt !== defaults.autopilotPrompt) {
+      overrides.autopilotPrompt = settings.autopilotPrompt;
+    }
+    if (settings.mamaEnabled !== defaults.mamaEnabled) {
+      overrides.mamaEnabled = settings.mamaEnabled;
+    }
+    if (settings.mamaSchedule !== defaults.mamaSchedule) {
+      overrides.mamaSchedule = settings.mamaSchedule;
+    }
+    if (settings.mamaPrompt !== defaults.mamaPrompt) {
+      overrides.mamaPrompt = settings.mamaPrompt;
+    }
+    if (settings.webPinnedTools !== defaults.webPinnedTools) {
+      overrides.webPinnedTools = settings.webPinnedTools;
+    }
+
+    if (Object.keys(overrides).length === 0) {
+      await storage.removeItem(STORAGE_KEY);
+    } else {
+      await storage.setItem(STORAGE_KEY, JSON.stringify(overrides));
+    }
+  }
+
+  /**
+   * Update settings in localStorage - merges updates with current and saves only non-defaults
+   */
+  static async updateLocalSettings(
+    updates: Partial<ChatSettingsUpdateRequestOutput>,
+    user: JwtPayloadType,
+    availability: AgentEnvAvailability,
+  ): Promise<ChatSettingsGetResponseOutput> {
+    const current = await this.loadLocalSettings(user, availability);
+    const updated: ChatSettingsGetResponseOutput = {
+      selectedModel: updates.selectedModel ?? current.selectedModel,
+      selectedSkill: updates.selectedSkill ?? current.selectedSkill,
+      activeFavoriteId:
+        updates.activeFavoriteId !== undefined
+          ? updates.activeFavoriteId
+          : current.activeFavoriteId,
+      ttsAutoplay:
+        updates.ttsAutoplay !== undefined
+          ? updates.ttsAutoplay
+          : current.ttsAutoplay,
+      viewMode: updates.viewMode ?? current.viewMode,
+      searchProvider:
+        updates.searchProvider !== undefined
+          ? updates.searchProvider
+          : current.searchProvider,
+      codingAgent:
+        updates.codingAgent !== undefined
+          ? updates.codingAgent
+          : current.codingAgent,
+      dreamerEnabled:
+        updates.dreamerEnabled !== undefined
+          ? updates.dreamerEnabled
+          : current.dreamerEnabled,
+      dreamerFavoriteId:
+        updates.dreamerFavoriteId !== undefined
+          ? updates.dreamerFavoriteId
+          : current.dreamerFavoriteId,
+      dreamerSchedule:
+        updates.dreamerSchedule !== undefined
+          ? updates.dreamerSchedule
+          : current.dreamerSchedule,
+      dreamerPrompt:
+        updates.dreamerPrompt !== undefined
+          ? updates.dreamerPrompt
+          : current.dreamerPrompt,
+      autopilotEnabled:
+        updates.autopilotEnabled !== undefined
+          ? updates.autopilotEnabled
+          : current.autopilotEnabled,
+      autopilotFavoriteId:
+        updates.autopilotFavoriteId !== undefined
+          ? updates.autopilotFavoriteId
+          : current.autopilotFavoriteId,
+      autopilotSchedule:
+        updates.autopilotSchedule !== undefined
+          ? updates.autopilotSchedule
+          : current.autopilotSchedule,
+      autopilotPrompt:
+        updates.autopilotPrompt !== undefined
+          ? updates.autopilotPrompt
+          : current.autopilotPrompt,
+      mamaEnabled:
+        updates.mamaEnabled !== undefined
+          ? updates.mamaEnabled
+          : current.mamaEnabled,
+      mamaSchedule:
+        updates.mamaSchedule !== undefined
+          ? updates.mamaSchedule
+          : current.mamaSchedule,
+      mamaPrompt:
+        updates.mamaPrompt !== undefined
+          ? updates.mamaPrompt
+          : current.mamaPrompt,
+      webPinnedTools:
+        updates.webPinnedTools !== undefined
+          ? updates.webPinnedTools
+          : current.webPinnedTools,
+      // Server-computed fields - preserved from current, never written to localStorage
+      dreamerSubFolderId: current.dreamerSubFolderId,
+      dreamerThreadCount: current.dreamerThreadCount,
+      autopilotSubFolderId: current.autopilotSubFolderId,
+      autopilotThreadCount: current.autopilotThreadCount,
+      dreamerTaskId: current.dreamerTaskId,
+      autopilotTaskId: current.autopilotTaskId,
+    };
+
+    await this.saveLocalSettings(updated, user, availability);
+    return updated;
+  }
+
+  /**
+   * Select a favorite and update settings
+   * Handles optimistic updates for both settings and favorites list
+   */
+  static async selectFavorite(params: {
+    favoriteId: string;
+    modelId: ChatModelId | null;
+    skillId: string | null;
+    logger: EndpointLogger;
+    locale: CountryLanguage;
+    user: JwtPayloadType;
+  }): Promise<void> {
+    const { favoriteId, modelId, skillId, logger, locale, user } = params;
+
+    const { apiClient } = await import("next-vibe/unified-ui/hooks/store");
+    const settingsDefinition = await import("./definition");
+    const favoritesDefinition =
+      await import("../../skills/favorites/definition");
+
+    // Optimistic update 1: Update settings
+    apiClient.updateEndpointData(
+      settingsDefinition.default.GET,
+      logger,
+      (oldData) => {
+        if (!oldData?.success) {
+          return oldData;
+        }
+
+        return {
+          success: true,
+          data: {
+            ...oldData.data,
+            activeFavoriteId: favoriteId,
+            ...(modelId && { selectedModel: modelId }),
+            ...(skillId && { selectedSkill: skillId }),
+          },
+        };
+      },
+    );
+
+    // Optimistic update 2: Update favorites list to show new active badge
+    apiClient.updateEndpointData(
+      favoritesDefinition.default.GET,
+      logger,
+      (oldData) => {
+        if (!oldData?.success || !oldData.data?.favorites) {
+          return undefined;
+        }
+
+        // Update all favorites: remove active badge from others, add to selected one
+        const updatedList = oldData.data.favorites.map((fav) => ({
+          ...fav,
+          activeBadge: fav.id === favoriteId ? ("active" as const) : null,
+        }));
+
+        return success({ ...oldData.data, favorites: updatedList });
+      },
+    );
+
+    // Call the mutation to persist on server (or localStorage)
+    try {
+      await apiClient.mutate(
+        settingsDefinition.default.POST,
+        logger,
+        user,
+        {
+          activeFavoriteId: favoriteId,
+          ...(modelId && { selectedModel: modelId }),
+          ...(skillId && { selectedSkill: skillId }),
+        },
+        undefined,
+        locale,
+      );
+    } catch (error) {
+      logger.error("Failed to update active favorite", {
+        errorMessage: error instanceof Error ? error.message : String(error),
+      });
+      // Revert optimistic updates on error
+      await apiClient.refetchEndpoint(settingsDefinition.default.GET, logger);
+      await apiClient.refetchEndpoint(favoritesDefinition.default.GET, logger);
+    }
+  }
+}

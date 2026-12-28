@@ -1,0 +1,487 @@
+/**
+ * Next.js Request Parser
+ * Extracts raw data from Next.js requests WITHOUT validation
+ * Validation is handled by genericHandler
+ */
+
+import "server-only";
+
+import type { NextRequest } from "next-vibe/ui/lib/request";
+
+import type { EndpointLogger } from "../../logger/types";
+import { parseError } from "../utils/parse-error";
+
+/**
+ * Parsed JSON value type - recursive type for any JSON-compatible structure
+ */
+type ParsedValue =
+  | string
+  | number
+  | boolean
+  | null
+  | ParsedObject
+  | readonly ParsedValue[];
+interface ParsedObject {
+  [key: string]: ParsedValue;
+}
+type ParsedArray = readonly ParsedValue[];
+
+/**
+ * Try to parse a value as JSON or coerce to appropriate type
+ * Handles JSON objects/arrays, booleans, and numbers
+ */
+function tryParseValue(value: string): ParsedValue {
+  // Check if value looks like JSON (starts with { or [)
+  if (
+    (value.startsWith("{") && value.endsWith("}")) ||
+    (value.startsWith("[") && value.endsWith("]"))
+  ) {
+    try {
+      return JSON.parse(value) as ParsedObject | ParsedArray;
+    } catch {
+      // If parsing fails, return original string
+      return value;
+    }
+  }
+
+  // Coerce boolean strings
+  if (value === "true") {
+    return true;
+  }
+  if (value === "false") {
+    return false;
+  }
+
+  // Coerce numeric strings (integers and floats)
+  if (/^-?\d+$/.test(value)) {
+    const parsed = parseInt(value, 10);
+    if (!isNaN(parsed)) {
+      return parsed;
+    }
+  }
+  if (/^-?\d+\.\d+$/.test(value)) {
+    const parsed = parseFloat(value);
+    if (!isNaN(parsed)) {
+      return parsed;
+    }
+  }
+
+  return value;
+}
+
+/**
+ * Parse search params and convert dot notation to nested objects
+ * Also handles JSON-stringified values for complex nested objects
+ * Also handles bracket notation for arrays: status[0]=a&status[1]=b => { status: ["a", "b"] }
+ * Example: ?user.name=John&user.age=30 => { user: { name: "John", age: "30" } }
+ * Example: ?filters={"status":"active"} => { filters: { status: "active" } }
+ */
+export function parseSearchParams(searchParams: URLSearchParams): ParsedObject {
+  const result: ParsedObject = {};
+
+  for (const [key, value] of searchParams.entries()) {
+    // Handle bracket notation for arrays: name[0], name[1], etc.
+    // Also handles dot+bracket combined: a.b[0] => { a: { b: [...] } }
+    const bracketMatch = /^([^[]+)\[(\d+)\]$/.exec(key);
+    if (bracketMatch) {
+      const arrayKey = bracketMatch[1];
+      const index = parseInt(bracketMatch[2], 10);
+      if (arrayKey) {
+        if (arrayKey.includes(".")) {
+          // Dot+bracket notation: navigate to the nested object first
+          const parts = arrayKey.split(".");
+          let current: ParsedObject = result;
+          for (let i = 0; i < parts.length - 1; i++) {
+            const part = parts[i];
+            if (part) {
+              if (
+                !(part in current) ||
+                (!Array.isArray(current[part]) &&
+                  typeof current[part] !== "object")
+              ) {
+                current[part] = {};
+              }
+              current = current[part] as ParsedObject;
+            }
+          }
+          const lastPart = parts.at(-1);
+          if (lastPart) {
+            if (!(lastPart in current) || !Array.isArray(current[lastPart])) {
+              current[lastPart] = [];
+            }
+            const arr = current[lastPart] as ParsedValue[];
+            arr[index] = tryParseValue(value);
+          }
+        } else {
+          if (!(arrayKey in result)) {
+            result[arrayKey] = [];
+          }
+          const arr = result[arrayKey] as ParsedValue[];
+          arr[index] = tryParseValue(value);
+        }
+      }
+    } else if (key.includes(".")) {
+      // Handle dot notation for nested objects
+      const parts = key.split(".");
+      let current: ParsedObject = result;
+
+      for (let i = 0; i < parts.length - 1; i++) {
+        const part = parts[i];
+        if (part) {
+          if (!(part in current)) {
+            current[part] = {};
+          }
+          current = current[part] as ParsedObject;
+        }
+      }
+
+      const lastPart = parts.at(-1);
+      if (lastPart) {
+        current[lastPart] = tryParseValue(value);
+      }
+    } else {
+      // Simple key-value pair - try to parse as appropriate type
+      result[key] = tryParseValue(value);
+    }
+  }
+
+  return result;
+}
+
+/**
+ * Parse FormData and convert dot notation to nested objects
+ * Example: fileUpload.file => { fileUpload: { file: File } }
+ * Handles multiple values with same key as arrays (e.g., multiple attachments)
+ */
+function parseFormData(
+  // eslint-disable-next-line restricted/restricted-syntax, @typescript-eslint/no-explicit-any -- Infrastructure: FormData type compatibility between Next.js and web standards
+  formData: any,
+): Record<
+  string,
+  | string
+  | number
+  | boolean
+  | null
+  | File
+  | File[]
+  | MergedObject
+  | MergedObject[]
+> {
+  const result: Record<
+    string,
+    | string
+    | number
+    | boolean
+    | null
+    | File
+    | File[]
+    | MergedObject
+    | MergedObject[]
+  > = {};
+
+  // First pass: collect all values for each key
+  const keyValues: Map<string, Array<string | File>> = new Map();
+  for (const [key, value] of formData.entries()) {
+    if (!keyValues.has(key)) {
+      keyValues.set(key, []);
+    }
+    keyValues.get(key)!.push(value);
+  }
+
+  // Second pass: process values
+  for (const [key, values] of keyValues.entries()) {
+    // Determine if this should be an array or single value
+    // Keep as array only if all values are Files (to satisfy type system)
+    const allFiles = values.every((v) => v instanceof File);
+
+    let value: string | File | File[];
+    if (key === "attachments" || (allFiles && values.length > 1)) {
+      value = values.filter((v): v is File => v instanceof File);
+    } else {
+      value = values[0];
+    }
+
+    // Handle simple bracket notation for arrays of scalars/files: attachments[0]
+    const simpleBracketMatch = /^([^[]+)\[(\d+)\]$/.exec(key);
+    // Handle bracket+dot notation for arrays of objects: tools[0].toolId
+    const bracketDotMatch = /^([^[]+)\[(\d+)\]\.(.+)$/.exec(key);
+    if (simpleBracketMatch) {
+      const arrayKey = simpleBracketMatch[1];
+      const index = parseInt(simpleBracketMatch[2], 10);
+      if (arrayKey) {
+        if (arrayKey.includes(".")) {
+          // Dot+bracket notation: navigate to nested object first, then index into array
+          // e.g. fileUpload.files[0] => result.fileUpload.files[0]
+          const parts = arrayKey.split(".");
+          let current: MergedObject = result;
+          for (let i = 0; i < parts.length - 1; i++) {
+            const part = parts[i];
+            if (part) {
+              if (
+                !(part in current) ||
+                typeof current[part] !== "object" ||
+                current[part] === null ||
+                current[part] instanceof File
+              ) {
+                current[part] = {};
+              }
+              current = current[part] as MergedObject;
+            }
+          }
+          const lastPart = parts.at(-1);
+          if (lastPart) {
+            if (!Array.isArray(current[lastPart])) {
+              current[lastPart] = [];
+            }
+            (current[lastPart] as Array<string | File | File[] | MergedObject>)[
+              index
+            ] =
+              typeof value === "string"
+                ? (tryParseValue(value) as string)
+                : value;
+          }
+        } else {
+          if (!(arrayKey in result)) {
+            result[arrayKey] = [];
+          }
+          (result[arrayKey] as Array<string | File | File[] | MergedObject>)[
+            index
+          ] =
+            typeof value === "string"
+              ? (tryParseValue(value) as string)
+              : value;
+        }
+      }
+    } else if (bracketDotMatch) {
+      const arrayKey = bracketDotMatch[1];
+      const index = parseInt(bracketDotMatch[2], 10);
+      const propPath = bracketDotMatch[3];
+      if (arrayKey) {
+        if (!(arrayKey in result)) {
+          result[arrayKey] = [];
+        }
+        const arr = result[arrayKey] as MergedObject[];
+        if (!arr[index]) {
+          arr[index] = {};
+        }
+        // Handle nested dot notation within the object (e.g. tools[0].nested.prop)
+        const propParts = propPath.split(".");
+        let current: MergedObject = arr[index];
+        for (let i = 0; i < propParts.length - 1; i++) {
+          const part = propParts[i];
+          if (part) {
+            if (!(part in current)) {
+              current[part] = {};
+            }
+            current = current[part] as MergedObject;
+          }
+        }
+        const lastProp = propParts.at(-1);
+        if (lastProp) {
+          current[lastProp] =
+            typeof value === "string" ? tryParseValue(value) : value;
+        }
+      }
+    } else if (key.includes(".")) {
+      // Handle dot notation for nested objects
+      const parts = key.split(".");
+      let current: MergedObject = result;
+
+      for (let i = 0; i < parts.length - 1; i++) {
+        const part = parts[i];
+        if (part) {
+          if (!(part in current)) {
+            current[part] = {};
+          }
+          current = current[part] as MergedObject;
+        }
+      }
+
+      const lastPart = parts.at(-1);
+      if (lastPart) {
+        current[lastPart] = value;
+      }
+    } else {
+      // Simple key-value pair
+      result[key] = value;
+    }
+  }
+
+  return result;
+}
+
+/**
+ * Merged value type - extends ParsedValue to include File and File[]
+ */
+type MergedValue =
+  | string
+  | number
+  | boolean
+  | null
+  | File
+  | File[]
+  | MergedObject
+  | readonly MergedValue[];
+interface MergedObject {
+  [key: string]: MergedValue;
+}
+
+/**
+ * Deep merge two objects, with source values overwriting target values
+ * Used to merge file fields into JSON data
+ */
+function deepMerge(target: MergedObject, source: MergedObject): MergedObject {
+  const result: MergedObject = { ...target };
+
+  for (const key of Object.keys(source)) {
+    const sourceValue = source[key];
+    const targetValue = result[key];
+
+    if (
+      sourceValue &&
+      typeof sourceValue === "object" &&
+      !Array.isArray(sourceValue) &&
+      !(sourceValue instanceof File) &&
+      targetValue &&
+      typeof targetValue === "object" &&
+      !Array.isArray(targetValue) &&
+      !(targetValue instanceof File)
+    ) {
+      // Recursively merge nested objects
+      result[key] = deepMerge(
+        targetValue as MergedObject,
+        sourceValue as MergedObject,
+      );
+    } else {
+      // Overwrite with source value
+      result[key] = sourceValue;
+    }
+  }
+
+  return result;
+}
+
+/**
+ * Extract request body from Next.js request
+ * Handles both JSON and multipart/form-data
+ * Also handles mixed FormData with JSON "data" field plus file fields
+ * Returns raw parsed data without validation
+ */
+export async function parseRequestBody(
+  request: NextRequest,
+  logger: EndpointLogger,
+): Promise<
+  Record<
+    string,
+    | string
+    | number
+    | boolean
+    | null
+    | File
+    | File[]
+    | MergedObject
+    | MergedObject[]
+  >
+> {
+  try {
+    const contentType = request.headers.get("content-type") || "";
+
+    // Handle multipart/form-data (file uploads)
+    if (contentType.includes("multipart/form-data")) {
+      const formData = await request.formData();
+
+      // Check if there's a "data" field with JSON (mixed FormData + JSON pattern)
+      // eslint-disable-next-line restricted/restricted-syntax, @typescript-eslint/no-explicit-any -- Infrastructure: FormData type compatibility
+      const dataField = (formData as any).get("data") as string | File | null;
+      if (dataField && typeof dataField === "string") {
+        // Parse the JSON data field
+        const jsonData = JSON.parse(dataField) as MergedObject;
+
+        // Log raw FormData keys for diagnostics (helps debug file upload issues)
+        const rawFormDataKeys: string[] = [];
+        // eslint-disable-next-line restricted/restricted-syntax, @typescript-eslint/no-explicit-any -- Infrastructure: FormData type compatibility
+        for (const [key] of (formData as any).entries()) {
+          rawFormDataKeys.push(key as string);
+        }
+        logger.debug("Raw FormData keys from client", { rawFormDataKeys });
+
+        // Parse remaining FormData fields (files with dot notation)
+        const fileFields = parseFormData(formData);
+        // Remove the "data" field from fileFields since we already parsed it
+        delete fileFields["data"];
+
+        // Merge JSON data with file fields (files override null placeholders)
+        const merged = deepMerge(jsonData, fileFields);
+
+        const mergedFileUpload = merged["fileUpload"] as
+          | MergedObject
+          | null
+          | undefined;
+        const mergedFiles = mergedFileUpload?.["files"];
+        logger.debug("Parsed mixed FormData + JSON request", {
+          jsonDataKeys: Object.keys(jsonData),
+          fileFieldKeys: Object.keys(fileFields),
+          mergedKeys: Object.keys(merged),
+          mergedFileUploadFilesLength: Array.isArray(mergedFiles)
+            ? mergedFiles.length
+            : "not array",
+          mergedFileUploadFilesTypes: Array.isArray(mergedFiles)
+            ? mergedFiles.map((f) =>
+                f instanceof File ? `File(${f.name},${f.size})` : typeof f,
+              )
+            : "not array",
+        });
+
+        return merged as Record<
+          string,
+          | string
+          | number
+          | boolean
+          | null
+          | File
+          | File[]
+          | MergedObject
+          | MergedObject[]
+        >;
+      }
+
+      // Standard FormData parsing (dot notation only)
+      return parseFormData(formData);
+    }
+
+    // Handle JSON
+    const bodyText = await request.text();
+
+    // If body is empty or whitespace only, return empty object
+    if (!bodyText || bodyText.trim() === "") {
+      return {};
+    }
+
+    // Parse the JSON body
+    const body = JSON.parse(bodyText) as Record<
+      string,
+      | string
+      | number
+      | boolean
+      | null
+      | Record<string, string | number | boolean | null>
+    >;
+    return body;
+  } catch (error) {
+    const contentType = request.headers.get("content-type") || "(none)";
+    // Error.message/.stack are non-enumerable, so `...parseError(error)`
+    // spread nothing useful - every occurrence of this log was missing the
+    // one field that actually explains the failure. Pull them explicitly.
+    const parsed = parseError(error);
+    logger.error("Failed to parse request body", {
+      error: parsed.message,
+      errorStack: parsed.stack,
+      contentType,
+      contentLength: request.headers.get("content-length") ?? "(none)",
+      url: request.url,
+    });
+    // If parsing fails, return empty object
+    // genericHandler will handle validation errors
+    return {};
+  }
+}

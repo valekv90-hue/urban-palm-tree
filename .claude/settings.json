@@ -1,0 +1,14 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(find:*)",
+      "Bash(vibe check:*)"
+    ],
+    "deny": [
+      "Bash(npx tsc:*)",
+      "Bash(bunx tsc:*)",
+      "Bash(rm:*)",
+      "Bash(rmdir:*)"
+    ]
+  }
+}

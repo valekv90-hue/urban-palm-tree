@@ -1,0 +1,56 @@
+import { parse } from "jsonc-parser";
+
+import type { ResponseType } from "../../../core/route/response.schema";
+import {
+  ErrorResponseTypes,
+  failInline,
+} from "../../../core/route/response.schema";
+
+/**
+ * JSON Parser with Comment Support
+ * Handles JSON files with comments (like tsconfig.json)
+ * Uses jsonc-parser which properly handles comments and trailing commas
+ */
+
+interface JsonWithComments {
+  [key: string]:
+    | string
+    | number
+    | boolean
+    | null
+    | undefined
+    | JsonWithComments
+    | JsonWithComments[];
+}
+
+/**
+ * Parse JSON with support for comments and trailing commas
+ *
+ * @param jsonString - JSON string potentially containing comments
+ * @returns Parsed JSON object or error response
+ */
+export function parseJsonWithComments(
+  jsonString: string,
+): ResponseType<JsonWithComments> {
+  try {
+    const result = parse(jsonString);
+    if (typeof result !== "object" || result === null) {
+      return failInline({
+        message: "Invalid JSON: expected an object",
+        errorType: ErrorResponseTypes.INVALID_FORMAT_ERROR,
+      });
+    }
+    // Type guard: result is an object and matches JsonWithComments structure
+    return {
+      success: true,
+      data: result,
+    };
+  } catch (error) {
+    return failInline({
+      message: `Invalid JSON: ${
+        error instanceof Error ? error.message : String(error)
+      }`,
+      errorType: ErrorResponseTypes.INVALID_FORMAT_ERROR,
+    });
+  }
+}

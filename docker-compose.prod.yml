@@ -1,0 +1,68 @@
+services:
+  postgres:
+    build:
+      context: .
+      dockerfile: Dockerfile.postgres
+    container_name: prod-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+      POSTGRES_DB: ${POSTGRES_DB:-postgres}
+    volumes:
+      - /next-vibe-db-data:/var/lib/postgresql/data
+    networks:
+      - app-network
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-postgres}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  app:
+    # Pulled from the registry by default (see: vibe image-push + scripts/install-docker.sh) -
+    # the deploy server no longer builds this image itself (webpack build peaks ~7.5GB, which
+    # was OOM-killing the box alongside the still-running old app container + postgres on a
+    # 16GB VPS). `build:` below is kept only as a manual/local fallback (`docker compose build
+    # app`) - the sanctioned build path is `vibe image-push`, which calls `docker buildx build`
+    # directly and passes none of the args below, so no secret ever needs to reach that build.
+    image: ${DOCKER_IMAGE_NAME:-ghcr.io/techfreaque/next-vibe-app}:${DOCKER_IMAGE_TAG:-latest}
+    build:
+      context: .
+      dockerfile: Dockerfile
+      # BEGIN_GENERATED_ENV_ARGS
+      args: {}
+      # END_GENERATED_ENV_ARGS
+    container_name: next-vibe-app
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      NODE_ENV: production
+      DATABASE_URL: postgres://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@postgres:5432/${POSTGRES_DB:-postgres}?schema=public
+      CHAT_STORAGE_TYPE: ${CHAT_STORAGE_TYPE}
+      CHAT_STORAGE_PATH: ${CHAT_STORAGE_PATH:-/app/uploads/chat}
+      VIBE_DISABLE_PROXY: ${VIBE_DISABLE_PROXY:-false}
+      WS_PUBSUB_TYPE: ${WS_PUBSUB_TYPE:-local}
+      REDIS_URL: ${REDIS_URL:-}
+    volumes:
+      # Mount volume for local file storage
+      - /next-vibe-uploads:/app/uploads
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - "3000:3000"
+      - "4000:4000"
+    networks:
+      - app-network
+      - caddy_internal
+    labels:
+      caddy_internal: ${NEXT_PUBLIC_APP_URL}
+      caddy_internal.reverse_proxy: "{{upstreams 3000}}"
+
+networks:
+  app-network:
+    driver: bridge
+  caddy_internal:
+    external: true

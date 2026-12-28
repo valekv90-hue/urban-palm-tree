@@ -1,0 +1,26 @@
+import { Methods } from "next-vibe/core/definition/enums";
+import { endpointsHandler } from "next-vibe/core/route/multi";
+
+import sessionsEndpoints from "./definition";
+import { SessionManagementRepository } from "./repository";
+
+export const { GET, POST, tools } = endpointsHandler({
+  endpoint: sessionsEndpoints,
+
+  [Methods.GET]: {
+    email: undefined,
+    handler: ({ user, logger, request, t }) =>
+      SessionManagementRepository.listWithTokenResolution(
+        user,
+        logger,
+        request,
+        t,
+      ),
+  },
+
+  [Methods.POST]: {
+    email: undefined,
+    handler: ({ data, user, logger, locale, t }) =>
+      SessionManagementRepository.create(user, data.name, logger, locale, t),
+  },
+});

@@ -1,0 +1,446 @@
+/**
+ * Contact API translations (English)
+ */
+
+export const translations = {
+  title: "Talk to a Human",
+  titleShort: "Contact Us",
+  description:
+    "Something isn't working, or you just want to talk to a real person. We're here. Describe what you need and a human on our team will read it and reply.",
+  category: "System",
+  summary: "Process contact form submissions with lead tracking",
+  tags: {
+    contactForm: "Contact Form",
+    contactUs: "Contact Us",
+    contactSubmission: "Contact Submission",
+    helpSupport: "Help & Support",
+  },
+
+  form: {
+    label: "Contact Us",
+    description:
+      "A real person will read this and reply. No bots, no runaround.",
+    fields: {
+      name: {
+        label: "Your Name",
+        description:
+          "Full name of the person submitting the contact form. Minimum 2 characters.",
+        placeholder: "John Doe",
+      },
+      email: {
+        label: "Email Address",
+        description:
+          "Where we should reply. Leave blank if you're logged in - we'll use your account email.",
+        placeholder: "john.doe@example.com",
+      },
+      company: {
+        label: "Company",
+        description:
+          "Optional company or organization name associated with the inquiry.",
+        placeholder: "Acme Corp",
+      },
+      subject: {
+        label: "Subject",
+        description:
+          "Category of the inquiry - used to route the message to the correct team.",
+        placeholder: "General inquiry about services",
+      },
+      message: {
+        label: "Message",
+        description:
+          "Full text of the inquiry. Minimum 10 characters. Be specific about your needs.",
+        placeholder: "Please provide more details about your needs...",
+      },
+      priority: {
+        label: "Priority",
+        description:
+          "Urgency level for the inquiry. High or Urgent requests receive faster responses.",
+        placeholder: "Select priority level",
+      },
+      leadId: {
+        label: "Lead ID",
+        description: "Internal lead tracking ID (auto-filled)",
+        placeholder: "lead_123",
+      },
+    },
+    submitButton: {
+      label: "Send Message",
+      loadingText: "Sending...",
+    },
+  },
+
+  subject: {
+    helpSupport: "Help & Support",
+    generalInquiry: "General Inquiry",
+    technicalSupport: "Technical Support",
+    accountQuestion: "Account Question",
+    billingQuestion: "Billing Question",
+    salesInquiry: "Sales Inquiry",
+    featureRequest: "Feature Request",
+    bugReport: "Bug Report",
+    feedback: "Feedback",
+    complaint: "Complaint",
+    partnership: "Partnership",
+    other: "Other",
+  },
+
+  priority: {
+    low: "Low",
+    medium: "Medium",
+    high: "High",
+    urgent: "Urgent",
+  },
+
+  status: {
+    new: "New",
+    inProgress: "In Progress",
+    resolved: "Resolved",
+    closed: "Closed",
+  },
+
+  response: {
+    label: "Contact Submission Response",
+    description: "Status updates for your contact submission",
+    success:
+      "Thank you for contacting us! We've received your message and will get back to you soon.",
+    messageId: "Message ID for tracking",
+    status: "Current status of the contact",
+  },
+
+  examples: {
+    requests: {
+      general: {
+        title: "General Contact Inquiry",
+        description: "Example of a general contact form submission",
+      },
+    },
+    responses: {
+      success: {
+        title: "Successful Submission",
+        description: "Example of successful contact form response",
+      },
+    },
+  },
+
+  errors: {
+    createFailed: {
+      title: "Contact submission failed",
+      description:
+        "Unable to process your contact form at this time. Please try again later.",
+    },
+    repositoryCreateFailed: "Failed to create contact request: {{error}}",
+    repositoryCreateFailedForEmail:
+      "Failed to create contact request for {{email}}",
+    repositoryCreateFailedWithDetails:
+      "Failed to create contact request: {{error}}. {{details}}",
+    repositoryCreateDetails:
+      "Unable to process your contact form at this time. Please try again later.",
+    noContactReturned: "No contact record was returned after creation",
+    validation: {
+      title: "Validation Error",
+      description: "Please check your input and try again",
+      nameMinLength: "Name must be at least 2 characters long",
+      emailInvalid: "Please enter a valid email address",
+      emailRequired: "Please provide an email address so we can reply to you",
+      subjectRequired: "Subject is required",
+      messageMinLength: "Message must be at least 10 characters long",
+      priorityInvalid: "Please select a valid priority level",
+      statusInvalid: "Invalid status value",
+    },
+    network: {
+      title: "Network Error",
+      description: "A network error occurred while processing your request",
+    },
+    unauthorized: {
+      title: "Unauthorized",
+      description: "You are not authorized to perform this action",
+    },
+    forbidden: {
+      title: "Forbidden",
+      description: "This action is forbidden",
+    },
+    notFound: {
+      title: "Not Found",
+      description: "The requested resource was not found",
+    },
+    serverError: {
+      title: "Server Error",
+      description: "An internal server error occurred",
+    },
+    unknown: {
+      title: "Unknown Error",
+      description: "An unknown error occurred",
+    },
+    unsavedChanges: {
+      title: "Unsaved Changes",
+      description: "You have unsaved changes",
+    },
+    conflict: {
+      title: "Conflict",
+      description: "A conflict occurred while processing your request",
+    },
+    email_generation_failed: "Failed to generate email",
+  },
+
+  sms: {
+    admin: {
+      notification: "New contact inquiry: {name} ({email}) - {subject}",
+      phone: {
+        missing: "No admin phone number configured for contact notifications",
+      },
+      send: {
+        start: "Sending admin notification SMS for contact submission",
+        error: "Error sending admin notification SMS for contact",
+      },
+    },
+    confirmation: {
+      message:
+        "{name}, thank you for your message! We'll get back to you soon.",
+      phone: {
+        missing: "No user phone number available for contact confirmation SMS",
+      },
+      send: {
+        start: "Sending confirmation SMS to contact form submitter",
+        error: "Error sending confirmation SMS for contact",
+      },
+    },
+  },
+
+  repository: {
+    create: {
+      start: "Starting contact form submission",
+      success: "Contact form submitted successfully",
+      error: "Error creating contact form submission",
+    },
+    lead: {
+      conversion: {
+        start: "Starting lead conversion for contact",
+        error: "Error during lead conversion for contact",
+      },
+      provided: "Lead ID provided for contact submission",
+    },
+    seed: {
+      create: {
+        start: "Starting contact seed creation",
+        error: "Error creating contact seed",
+      },
+    },
+  },
+
+  route: {
+    sms: {
+      admin: {
+        failed: "Admin notification SMS failed for contact submission",
+      },
+      confirmation: {
+        failed: "Confirmation SMS failed for contact submission",
+      },
+    },
+  },
+
+  seeds: {
+    dev: {
+      start: "Starting contact seeds for development environment",
+      submission: {
+        created: "Contact submission created in development seeds",
+        failed: "Failed to create contact submission in development seeds",
+        error: "Error creating contact submission in development seeds",
+      },
+      complete: "Contact development seeds completed",
+      error: "Error seeding contact development data",
+    },
+    test: {
+      start: "Starting contact seeds for test environment",
+      submission: {
+        created: "Contact submission created in test seeds",
+        failed: "Failed to create contact submission in test seeds",
+      },
+      error: "Error seeding contact test data",
+    },
+    prod: {
+      start: "Starting contact seeds for production environment",
+      ready: "Contact production environment ready",
+      error: "Error seeding contact production data",
+    },
+  },
+
+  noEmail: {
+    warning: {
+      title: "No reply address",
+      description:
+        "Without an email, we can read your message but can't get back to you. Send anyway if that's fine.",
+      addEmail: "Add email",
+      sendAnyway: "Send anyway",
+    },
+  },
+
+  success: {
+    title: "Message sent",
+    description: "Your message has been received. A real person will reply.",
+  },
+
+  aiPrompt: {
+    confirmBeforeSend:
+      "Always confirm with the user before submitting a contact form on their behalf.",
+    humanHelp:
+      "If the user seems frustrated, upset, or stuck - proactively offer to connect them with a human on our support team via the contact form.",
+    emailFallback:
+      "If the user is logged in, their email is already on file - they don't need to provide it again.",
+  },
+
+  email: {
+    // Legacy keys for existing email template compatibility
+    partner: {
+      greeting: "Hello",
+      thankYou: "Thank you for contacting us!",
+      message: "Message",
+      additionalInfo: "We've received your inquiry and will respond soon.",
+      subject: "Contact Form Submission",
+    },
+    company: {
+      contactDetails: "Contact Details",
+      name: "Name",
+      email: "Email",
+      company: "Company",
+      contactSubject: "Subject",
+      viewDetails: "View in Admin",
+    },
+    // User confirmation email
+    user_confirmation: {
+      title: "We've Received Your Message!",
+      subject: "Thank You for Contacting {{appName}}",
+      previewText: "We've received your message and will get back to you soon.",
+      greeting: "Hi {{name}},",
+      thankYou: "Thank you for reaching out to {{appName}}!",
+      confirmation:
+        "We've received your message and our team will review it shortly. We typically respond within 24 hours during business days.",
+      yourMessage: "Your Message",
+      subject_label: "Subject",
+      message_label: "Message",
+      whatHappensNext: "What Happens Next?",
+      step1: "Our team reviews your inquiry",
+      step2: "We'll respond within 24 hours",
+      step3: "We'll work together to address your needs",
+      needUrgentHelp: "Need Urgent Help?",
+      urgentHelpInfo:
+        "If your inquiry is urgent, you can also reach us via live chat on our website or check our help center for instant answers.",
+      helpCenterButton: "Visit Help Center",
+      signoff:
+        "Thank you for choosing {{appName}},\nThe {{appName}} Support Team",
+      footer: "This is an automated confirmation from {{appName}}",
+    },
+    // Admin notification email
+    admin_notification: {
+      title: "New Contact Form Submission",
+      subject: "New Contact: {{name}} - {{subject}}",
+      previewText: "New contact inquiry from {{name}} ({{email}})",
+      message: "A new contact form submission has been received.",
+      contactDetails: "Contact Details",
+      name: "Name",
+      email: "Email",
+      company: "Company",
+      subject_label: "Subject",
+      priority: "Priority",
+      message_label: "Message",
+      submittedAt: "Submitted At",
+      leadInfo: "Lead Information",
+      leadId: "Lead ID",
+      status: "Status",
+      actionRequired: "Action Required",
+      actionInfo: "Please review and respond to this inquiry within 24 hours.",
+      viewInAdmin: "View in Admin Panel",
+      replyToContact: "Reply to Contact",
+      footer: "This is an automated notification from {{appName}}",
+    },
+  },
+
+  error: {
+    general: {
+      internal_server_error: "Internal server error occurred",
+    },
+  },
+
+  emailTemplates: {
+    contactForm: {
+      meta: {
+        name: "Contact Form Notification",
+        description:
+          "Email sent to the contact and the company team when a contact form is submitted",
+        category: "contact",
+      },
+      preview: {
+        name: {
+          label: "Sender Name",
+          description: "Full name of the person submitting the contact form",
+        },
+        email: {
+          label: "Sender Email",
+          description: "Email address of the person submitting the form",
+        },
+        company: {
+          label: "Company Name",
+          description: "Optional company name of the sender",
+        },
+        subject: {
+          label: "Message Subject",
+          description: "Subject line of the contact message",
+        },
+        priority: {
+          label: "Priority Level",
+          description: "Urgency level of the inquiry",
+        },
+        message: {
+          label: "Message Body",
+          description: "The main message content from the contact form",
+        },
+        isForCompany: {
+          label: "Company Email Flag",
+          description:
+            "Whether this email is addressed to the company (admin) or the sender (confirmation)",
+        },
+        userId: {
+          label: "User ID",
+          description: "Optional user ID for tracking",
+        },
+        leadId: {
+          label: "Lead ID",
+          description: "Optional lead ID for CRM tracking",
+        },
+      },
+    },
+    adminContact: {
+      meta: {
+        name: "Admin Contact Notification",
+        description:
+          "Internal notification email sent to admins when a new contact form is submitted",
+        category: "admin",
+      },
+      preview: {
+        name: {
+          label: "Sender Name",
+        },
+        email: {
+          label: "Sender Email",
+        },
+        subject: {
+          label: "Message Subject",
+        },
+        priority: {
+          label: "Priority Level",
+        },
+        message: {
+          label: "Message Body",
+        },
+        company: {
+          label: "Company Name",
+        },
+        userId: {
+          label: "User ID",
+        },
+        leadId: {
+          label: "Lead ID",
+        },
+      },
+    },
+  },
+};

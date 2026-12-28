@@ -1,0 +1,128 @@
+// oxlint-disable boilerplate/i18n-pattern -- imports model translations shared across scoped files
+import { translations as modelTranslations } from "../../../models/i18n/en";
+
+export const translations = {
+  category: "Agent",
+  tags: {
+    speech: "Speech",
+    tts: "Text-to-Speech",
+    ai: "AI",
+  },
+
+  post: {
+    title: "Text to Speech",
+    titleShort: "Text to Speech",
+    dynamicTitle: "Speech: {{text}}",
+    description:
+      "Convert text to speech. Pass text and a voice id. Use list-models (modelType=audio) to see available voice models — each has a unique id to pass as the voice parameter. Cost: ~0.00052 credits per character. Returns audioUrl.",
+    form: {
+      title: "Text to Speech Conversion",
+      description: "Enter text to convert to speech",
+    },
+    text: {
+      label: "Text",
+      description: "Text to convert to speech (max 5000 characters)",
+      placeholder: "Enter the text you want to convert to speech...",
+    },
+    voice: {
+      label: "Voice",
+      description:
+        "Voice model id. Use list-models (modelType=audio) to browse available voices and their ids.",
+    },
+    response: {
+      title: "Audio Result",
+      description: "The generated speech audio",
+      success: "Success",
+      audioUrl: "Audio URL",
+    },
+    errors: {
+      validation_failed: {
+        title: "Validation Error",
+        description: "The provided text or parameters are invalid",
+      },
+      network_error: {
+        title: "Network Error",
+        description: "Failed to connect to the server",
+      },
+      unauthorized: {
+        title: "Unauthorized",
+        description: "You must be logged in to use text-to-speech",
+      },
+      forbidden: {
+        title: "Forbidden",
+        description: "You do not have permission to use text-to-speech",
+      },
+      not_found: {
+        title: "Not Found",
+        description: "The requested resource was not found",
+      },
+      server_error: {
+        title: "Server Error",
+        description: "An error occurred while converting text to speech",
+      },
+      unknown_error: {
+        title: "Unknown Error",
+        description: "An unexpected error occurred",
+      },
+      unsaved_changes: {
+        title: "Unsaved Changes",
+        description: "You have unsaved changes",
+      },
+      conflict: {
+        title: "Conflict",
+        description: "A conflict occurred",
+      },
+      notConfigured:
+        "{{label}} API key not configured. Add {{envKey}}=<your-key> to your .env file. Get your key at {{url}}",
+      conversionFailed: "Speech synthesis failed: {{error}}",
+      noText: "No text provided",
+      noAudioUrl: "No audio URL received from provider",
+      audioFetchFailed: "Unable to create the audio file. Please try again",
+      providerError: "Provider error: {{error}}",
+      internalError: "Internal server error",
+      unsupportedProvider: "Unsupported TTS provider for voice: {{voiceId}}",
+      creditsFailed: "Failed to deduct credits: {{error}}",
+      balanceCheckFailed:
+        "Unable to check your credit balance. Please try again",
+      insufficientCredits:
+        "Not enough credits for this conversion. Balance: {{balance}}, minimum required: {{minimum}}. Top up to continue",
+    },
+    success: {
+      title: "Success",
+      description: "Text converted to speech successfully",
+      conversionComplete: "Speech synthesis completed successfully",
+    },
+  },
+  languages: {
+    en: "English",
+    de: "German",
+    pl: "Polish",
+    es: "Spanish",
+    fr: "French",
+    it: "Italian",
+  },
+  models: {
+    descriptions: {
+      openaiAlloy:
+        "OpenAI Alloy - Balanced, neutral voice for professional content",
+      openaiNova:
+        "OpenAI Nova - Warm, friendly voice ideal for conversational applications",
+      openaiOnyx: "OpenAI Onyx - Deep, authoritative voice for formal content",
+      openaiEcho: "OpenAI Echo - Clear, articulate voice with natural rhythm",
+      openaiShimmer:
+        "OpenAI Shimmer - Expressive, dynamic voice for engaging content",
+      openaiFable: "OpenAI Fable - Expressive, story-telling voice",
+      elevenlabsRachel:
+        "ElevenLabs Rachel - Natural female voice with emotional range",
+      elevenlabsJosh:
+        "ElevenLabs Josh - Natural male voice with conversational tone",
+      elevenlabsBella:
+        "ElevenLabs Bella - Warm female voice with soft delivery",
+      elevenlabsAdam:
+        "ElevenLabs Adam - Professional male voice for content creation",
+    },
+    names: modelTranslations.names,
+  },
+};
+
+export default translations;

@@ -1,0 +1,225 @@
+/**
+ * Password Reset Token Validation API Endpoint Definition
+ * Production-ready endpoint for validating password reset tokens
+ */
+
+import { z } from "zod";
+
+import { createEndpoint } from "next-vibe/core/definition/create-i18n";
+import {
+  EndpointErrorTypes,
+  FieldDataType,
+  LayoutType,
+  Methods,
+  WidgetType,
+} from "next-vibe/core/definition/enums";
+import { objectField, requestField, responseField } from "next-vibe/unified-ui/_shared/utils-i18n";
+
+import { scopedTranslation } from "../i18n";
+import { UserRole } from "next-vibe/identity/roles/enum";
+
+/**
+ * GET /reset-password/validate - Validate password reset token
+ */
+const { GET } = createEndpoint({
+  scopedTranslation,
+  method: Methods.GET,
+  path: ["user", "public", "reset-password", "validate"],
+  title: "validate.title",
+  titleShort: "validate.titleShort",
+  description: "validate.description",
+  icon: "shield",
+  category: "account",
+  tags: ["validate.tag"],
+  allowedRoles: [UserRole.PUBLIC, UserRole.AI_TOOL_OFF] as const,
+  fields: objectField(scopedTranslation, {
+    type: WidgetType.CONTAINER,
+    title: "validate.title",
+    description: "validate.description",
+    layoutType: LayoutType.GRID,
+    columns: 12,
+    usage: { request: "data", response: true },
+    children: {
+      // === TOKEN VALIDATION ===
+      tokenInput: objectField(scopedTranslation, {
+        type: WidgetType.CONTAINER,
+        title: "validate.groups.tokenInput.title",
+        description: "validate.groups.tokenInput.description",
+        layoutType: LayoutType.GRID,
+        columns: 12,
+        usage: { request: "data" },
+        children: {
+          token: requestField(scopedTranslation, {
+            type: WidgetType.FORM_FIELD,
+            fieldType: FieldDataType.TEXT,
+            label: "validate.fields.token.label",
+            description: "validate.fields.token.description",
+            placeholder: "validate.fields.token.placeholder",
+            columns: 12,
+            helpText: "validate.fields.token.help",
+            schema: z.string().min(1, {
+              message: "validate.fields.token.validation.required",
+            }),
+          }),
+        },
+      }),
+
+      // === RESPONSE FIELDS ===
+      response: objectField(scopedTranslation, {
+        type: WidgetType.CONTAINER,
+        title: "validate.response.title",
+        description: "validate.response.description",
+        layoutType: LayoutType.GRID,
+        columns: 12,
+        usage: { response: true },
+        children: {
+          valid: responseField(scopedTranslation, {
+            type: WidgetType.TEXT,
+            label: "validate.response.valid",
+            schema: z.boolean(),
+          }),
+          message: responseField(scopedTranslation, {
+            type: WidgetType.TEXT,
+            label: "validate.response.message",
+            schema: z.string(),
+          }),
+          userId: responseField(scopedTranslation, {
+            type: WidgetType.TEXT,
+            label: "validate.response.userId",
+            schema: z.uuid().optional(),
+          }),
+          expiresAt: responseField(scopedTranslation, {
+            type: WidgetType.TEXT,
+            label: "validate.response.expiresAt",
+            schema: z.string().optional(),
+          }),
+          nextSteps: responseField(scopedTranslation, {
+            type: WidgetType.TEXT,
+            label: "validate.response.nextSteps.item",
+            schema: z.array(z.string()),
+          }),
+        },
+      }),
+    },
+  }),
+
+  // === ERROR HANDLING ===
+  errorTypes: {
+    [EndpointErrorTypes.VALIDATION_FAILED]: {
+      title: "validate.errors.validation.title",
+      description: "validate.errors.validation.description",
+    },
+    [EndpointErrorTypes.UNAUTHORIZED]: {
+      title: "validate.errors.unauthorized.title",
+      description: "validate.errors.unauthorized.description",
+    },
+    [EndpointErrorTypes.SERVER_ERROR]: {
+      title: "validate.errors.internal.title",
+      description: "validate.errors.internal.description",
+    },
+    [EndpointErrorTypes.UNKNOWN_ERROR]: {
+      title: "validate.errors.unknown.title",
+      description: "validate.errors.unknown.description",
+    },
+    [EndpointErrorTypes.NETWORK_ERROR]: {
+      title: "validate.errors.network.title",
+      description: "validate.errors.network.description",
+    },
+    [EndpointErrorTypes.FORBIDDEN]: {
+      title: "validate.errors.forbidden.title",
+      description: "validate.errors.forbidden.description",
+    },
+    [EndpointErrorTypes.NOT_FOUND]: {
+      title: "validate.errors.notFound.title",
+      description: "validate.errors.notFound.description",
+    },
+    [EndpointErrorTypes.UNSAVED_CHANGES]: {
+      title: "validate.errors.unsaved.title",
+      description: "validate.errors.unsaved.description",
+    },
+    [EndpointErrorTypes.CONFLICT]: {
+      title: "validate.errors.conflict.title",
+      description: "validate.errors.conflict.description",
+    },
+  },
+
+  // === SUCCESS HANDLING ===
+  successTypes: {
+    title: "validate.success.title",
+    description: "validate.success.description",
+  },
+
+  // === EXAMPLES ===
+  examples: {
+    requests: {
+      default: {
+        tokenInput: {
+          token: "abc123",
+        },
+      },
+      invalidToken: {
+        tokenInput: {
+          token: "",
+        },
+      },
+      expiredToken: {
+        tokenInput: {
+          token: "expired-token",
+        },
+      },
+    },
+    responses: {
+      default: {
+        response: {
+          valid: true,
+          message: "Reset token is valid and ready to use",
+          userId: "123e4567-e89b-12d3-a456-426614174000",
+          expiresAt: "15 minutes from now",
+          nextSteps: [
+            "Proceed to set your new password",
+            "Choose a strong, unique password",
+          ],
+        },
+      },
+      invalidToken: {
+        response: {
+          valid: false,
+          message: "Reset token is invalid or has expired",
+          nextSteps: [
+            "Request a new password reset link",
+            "Make sure you're using the latest email",
+            "Contact support if issues persist",
+          ],
+        },
+      },
+      expiredToken: {
+        response: {
+          valid: false,
+          message: "Reset token has expired",
+          nextSteps: [
+            "Request a new password reset",
+            "Use the reset link within 15 minutes of receiving it",
+          ],
+        },
+      },
+    },
+  },
+});
+
+/**
+ * Reset Password Validate API endpoints
+ */
+const resetPasswordValidateEndpoints = {
+  GET,
+} as const;
+export default resetPasswordValidateEndpoints;
+
+// Export types as required by migration guide
+export type ResetPasswordValidateGetRequestInput =
+  typeof GET.types.RequestInput;
+export type ResetPasswordValidateGetRequestOutput =
+  typeof GET.types.RequestOutput;
+export type ResetPasswordValidateGetResponseInput =
+  typeof GET.types.ResponseInput;
+export type ResetPasswordValidateGetResponseOutput =
+  typeof GET.types.ResponseOutput;
